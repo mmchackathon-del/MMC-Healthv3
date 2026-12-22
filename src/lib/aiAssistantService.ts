@@ -51,55 +51,311 @@ export async function fetchAiProviderStatus(): Promise<ServiceResult<AiStatusRes
   }
 }
 
-export async function sendPortalGuidePrompt(params: {
-  query: string;
-  language: 'en' | 'ne';
-  currentPath: string;
-  history: Array<{ role: 'user' | 'assistant'; content: string }>;
-}): Promise<
-  ServiceResult<{
-    title: string;
-    answer: string;
-    matchedFrom: 'emergency_guard' | 'medical_boundary' | 'gemini_guide';
-    links: GuideSuggestedLink[];
-    model?: string;
-  }> & { links?: GuideSuggestedLink[]; errorCode?: string }
-> {
+export interface PortalGuidePromptData {
+  title: string;
+  answer: string;
+  matchedFrom: 'emergency_guard' | 'medical_boundary' | 'gemini_guide';
+  links: GuideSuggestedLink[];
+  model?: string;
+  cached?: boolean;
+}
+
+export type PortalGuideClientResult = ServiceResult<PortalGuidePromptData> & {
+  links?: GuideSuggestedLink[];
+  errorCode?: string;
+  retryable?: boolean;
+  retryAfterSeconds?: number;
+};
+
+const PORTAL_GUIDE_CLIENT_TIMEOUT_MS = 25_000;
+
+function buildFallbackHttpError(status: number, language: 'en' | 'ne'): {
+  error: string;
+  errorCode: string;
+  retryable: boolean;
+} {
+  const isNe = language === 'ne';
+  if (status === 429) {
+    return {
+      errorCode: 'rate_limit',
+      retryable: true,
+      error: isNe
+        ? 'अहिले धेरै अनुरोध आएका छन्। कृपया केही सेकेन्ड पर्खेर पुन: प्रयास गर्नुहोस्।'
+        : 'Too many requests right now. Please wait a few seconds and click Retry.',
+    };
+  }
+  if (status === 400) {
+    return {
+      errorCode: 'invalid_request',
+      retryable: false,
+      error: isNe
+        ? 'कृपया २ देखि ५०० अक्षरभित्रको मान्य प्रश्न लेख्नुहोस्।'
+        : 'Please enter a valid question between 2 and 500 characters.',
+    };
+  }
+  if (status === 504) {
+    return {
+      errorCode: 'timeout',
+      retryable: true,
+      error: isNe
+        ? 'जवाफ आउन समय लाग्यो। कृपया पुन: प्रयास गर्नुहोस्।'
+        : 'Portal Guide timed out waiting for a reply. Please click Retry.',
+    };
+  }
+  if (status >= 500) {
+    return {
+      errorCode: 'provider_error',
+      retryable: true,
+      error: isNe
+        ? 'सेवामा अस्थायी अवरोध देखिएको छ। कृपया केही क्षणमा पुन: प्रयास गर्नुहोस्।'
+        : 'The Portal Guide service had a temporary interruption. Please click Retry.',
+    };
+  }
+  return {
+    errorCode: 'network',
+    retryable: true,
+    error: isNe
+      ? 'पोर्टल गाइड सर्भरसँग जडान गर्न सकिएन।'
+      : 'Unable to reach the Portal Guide service right now. Please check your connection and retry.',
+  };
+}
+
+export async function sendPortalGuidePromptStream(
+  params: {
+    query: string;
+    language: 'en' | 'ne';
+    currentPath: string;
+    history: Array<{ role: 'user' | 'assistant'; content: string }>;
+    signal?: AbortSignal;
+  },
+  callbacks?: {
+    onStart?: (meta: {
+      title: string;
+      matchedFrom: 'emergency_guard' | 'medical_boundary' | 'gemini_guide';
+      links: GuideSuggestedLink[];
+      model?: string;
+    }) => void;
+    onDelta?: (chunk: string, accumulated: string) => void;
+  }
+): Promise<PortalGuideClientResult> {
+  const timeoutController = new AbortController();
+  let timedOut = false;
+  const timeoutId = setTimeout(() => {
+    timedOut = true;
+    timeoutController.abort();
+  }, PORTAL_GUIDE_CLIENT_TIMEOUT_MS);
+
+  const onExternalAbort = () => timeoutController.abort();
+  if (params.signal) {
+    if (params.signal.aborted) {
+      clearTimeout(timeoutId);
+      return {
+        ok: false,
+        code: 'network',
+        errorCode: 'aborted',
+        retryable: true,
+        error: params.language === 'ne' ? 'अनुरोध रद्द गरियो।' : 'Request was cancelled.',
+        links: [],
+      };
+    }
+    params.signal.addEventListener('abort', onExternalAbort, { once: true });
+  }
+
   try {
     const response = await fetch('/api/ai/portal-guide', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
+        Accept: 'text/event-stream',
       },
+      signal: timeoutController.signal,
       body: JSON.stringify({
         query: params.query,
         language: params.language,
         currentPath: params.currentPath,
-        history: params.history.slice(-4),
+        history: params.history.slice(-2),
+        stream: true,
       }),
     });
 
-    const data = (await response.json()) as {
+    const contentType = (response.headers.get('content-type') || '').toLowerCase();
+
+    if (response.ok && contentType.includes('text/event-stream') && response.body) {
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      let accumulated = '';
+      let meta: {
+        title: string;
+        matchedFrom: 'emergency_guard' | 'medical_boundary' | 'gemini_guide';
+        links: GuideSuggestedLink[];
+        model?: string;
+      } = {
+        title: params.language === 'ne' ? 'पोर्टल गाइड' : 'Portal Guide',
+        matchedFrom: 'gemini_guide',
+        links: [],
+      };
+      const streamState: {
+        donePayload: Partial<PortalGuidePromptData> | null;
+        streamErr: {
+          error?: string;
+          errorCode?: string;
+          retryable?: boolean;
+          retryAfterSeconds?: number;
+          links?: GuideSuggestedLink[];
+        } | null;
+      } = {
+        donePayload: null,
+        streamErr: null,
+      };
+
+      const processEventBlock = (block: string) => {
+        const lines = block.split(/\r?\n/);
+        let eventName = 'message';
+        const dataLines: string[] = [];
+        for (const line of lines) {
+          if (line.startsWith('event:')) {
+            eventName = line.slice(6).trim();
+          } else if (line.startsWith('data:')) {
+            dataLines.push(line.slice(5).trim());
+          }
+        }
+        if (dataLines.length === 0) return;
+        const rawData = dataLines.join('\n');
+        let parsed: Record<string, unknown>;
+        try {
+          parsed = JSON.parse(rawData) as Record<string, unknown>;
+        } catch {
+          return;
+        }
+
+        if (eventName === 'start') {
+          meta = {
+            title: typeof parsed.title === 'string' ? parsed.title : meta.title,
+            matchedFrom:
+              (parsed.matchedFrom as PortalGuidePromptData['matchedFrom']) || meta.matchedFrom,
+            links: Array.isArray(parsed.links) ? (parsed.links as GuideSuggestedLink[]) : [],
+            model: typeof parsed.model === 'string' ? parsed.model : undefined,
+          };
+          callbacks?.onStart?.(meta);
+        } else if (eventName === 'delta') {
+          const text = typeof parsed.text === 'string' ? parsed.text : '';
+          if (text) {
+            accumulated += text;
+            callbacks?.onDelta?.(text, accumulated);
+          }
+        } else if (eventName === 'done') {
+          streamState.donePayload = {
+            title: typeof parsed.title === 'string' ? parsed.title : meta.title,
+            answer: typeof parsed.answer === 'string' ? parsed.answer : accumulated,
+            matchedFrom:
+              (parsed.matchedFrom as PortalGuidePromptData['matchedFrom']) || meta.matchedFrom,
+            links: Array.isArray(parsed.links) ? (parsed.links as GuideSuggestedLink[]) : meta.links,
+            model: typeof parsed.model === 'string' ? parsed.model : meta.model,
+            cached: parsed.cached === true,
+          };
+        } else if (eventName === 'error') {
+          streamState.streamErr = {
+            error: typeof parsed.error === 'string' ? parsed.error : undefined,
+            errorCode: typeof parsed.errorCode === 'string' ? parsed.errorCode : undefined,
+            retryable: typeof parsed.retryable === 'boolean' ? parsed.retryable : true,
+            retryAfterSeconds:
+              typeof parsed.retryAfterSeconds === 'number' ? parsed.retryAfterSeconds : undefined,
+            links: Array.isArray(parsed.links) ? (parsed.links as GuideSuggestedLink[]) : meta.links,
+          };
+        }
+      };
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const parts = buffer.split(/\r?\n\r?\n/);
+        buffer = parts.pop() ?? '';
+        for (const part of parts) {
+          if (part.trim()) processEventBlock(part);
+        }
+      }
+      if (buffer.trim()) {
+        processEventBlock(buffer);
+      }
+
+      if (streamState.streamErr) {
+        const errObj = streamState.streamErr;
+        return {
+          ok: false,
+          code: 'network',
+          error:
+            errObj.error ||
+            buildFallbackHttpError(502, params.language).error,
+          errorCode: errObj.errorCode || 'provider_error',
+          retryable: errObj.retryable ?? true,
+          retryAfterSeconds: errObj.retryAfterSeconds,
+          links: errObj.links ?? meta.links,
+        };
+      }
+
+      const finalAnswer = (streamState.donePayload?.answer ?? accumulated).trim();
+      if (!finalAnswer) {
+        return {
+          ok: false,
+          code: 'network',
+          errorCode: 'provider_error',
+          retryable: true,
+          error: buildFallbackHttpError(502, params.language).error,
+          links: meta.links,
+        };
+      }
+
+      return {
+        ok: true,
+        data: {
+          title: streamState.donePayload?.title || meta.title,
+          answer: finalAnswer,
+          matchedFrom: streamState.donePayload?.matchedFrom || meta.matchedFrom,
+          links: streamState.donePayload?.links || meta.links,
+          model: streamState.donePayload?.model || meta.model,
+          cached: streamState.donePayload?.cached,
+        },
+      };
+    }
+
+    let data: {
       title?: string;
       answer?: string;
       matchedFrom?: 'emergency_guard' | 'medical_boundary' | 'gemini_guide';
       links?: GuideSuggestedLink[];
       model?: string;
+      cached?: boolean;
       error?: string;
       errorCode?: string;
-    };
-
-    if (!response.ok || !data.answer) {
+      retryable?: boolean;
+      retryAfterSeconds?: number;
+    } = {};
+    try {
+      data = (await response.json()) as typeof data;
+    } catch {
+      const fallback = buildFallbackHttpError(response.status || 502, params.language);
       return {
         ok: false,
         code: 'network',
-        error:
-          data.error ||
-          (params.language === 'ne'
-            ? 'पोर्टल गाइड सेवा हाल उपलब्ध छैन।'
-            : 'Portal Guide is temporarily unavailable. Please try again shortly.'),
+        error: fallback.error,
+        errorCode: fallback.errorCode,
+        retryable: fallback.retryable,
+        links: [],
+      };
+    }
+
+    if (!response.ok || !data.answer) {
+      const fallback = buildFallbackHttpError(response.status || 502, params.language);
+      return {
+        ok: false,
+        code: 'network',
+        error: data.error || fallback.error,
+        errorCode: data.errorCode || fallback.errorCode,
+        retryable: typeof data.retryable === 'boolean' ? data.retryable : fallback.retryable,
+        retryAfterSeconds: data.retryAfterSeconds,
         links: Array.isArray(data.links) ? data.links : [],
-        errorCode: data.errorCode,
       };
     }
 
@@ -111,19 +367,55 @@ export async function sendPortalGuidePrompt(params: {
         matchedFrom: data.matchedFrom || 'gemini_guide',
         links: Array.isArray(data.links) ? data.links : [],
         model: data.model,
+        cached: data.cached,
       },
     };
-  } catch {
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      if (timedOut) {
+        const timeoutErr = buildFallbackHttpError(504, params.language);
+        return {
+          ok: false,
+          code: 'network',
+          error: timeoutErr.error,
+          errorCode: timeoutErr.errorCode,
+          retryable: true,
+          links: [],
+        };
+      }
+      return {
+        ok: false,
+        code: 'network',
+        errorCode: 'aborted',
+        retryable: true,
+        error: params.language === 'ne' ? 'अनुरोध रद्द गरियो।' : 'Request was cancelled.',
+        links: [],
+      };
+    }
+    const netErr = buildFallbackHttpError(0, params.language);
     return {
       ok: false,
       code: 'network',
-      error:
-        params.language === 'ne'
-          ? 'पोर्टल गाइड सर्भरसँग सम्पर्क गर्न सकिएन।'
-          : 'Unable to reach the Portal Guide server right now.',
+      error: netErr.error,
+      errorCode: netErr.errorCode,
+      retryable: true,
       links: [],
     };
+  } finally {
+    clearTimeout(timeoutId);
+    if (params.signal) {
+      params.signal.removeEventListener('abort', onExternalAbort);
+    }
   }
+}
+
+export async function sendPortalGuidePrompt(params: {
+  query: string;
+  language: 'en' | 'ne';
+  currentPath: string;
+  history: Array<{ role: 'user' | 'assistant'; content: string }>;
+}): Promise<PortalGuideClientResult> {
+  return sendPortalGuidePromptStream(params);
 }
 
 export async function testPatientGeminiKeyClient(params: {

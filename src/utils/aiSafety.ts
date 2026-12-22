@@ -113,8 +113,29 @@ export function validateGeminiApiKeyFormat(rawKey: string | null | undefined): {
 
 export interface ClassifiedGeminiError {
   statusCode: number;
-  code: 'invalid_key' | 'quota_exceeded' | 'model_unavailable' | 'timeout' | 'provider_error';
+  code:
+    | 'invalid_key'
+    | 'invalid_request'
+    | 'quota_exceeded'
+    | 'model_unavailable'
+    | 'timeout'
+    | 'provider_error';
+  retryable: boolean;
+  retryAfterSeconds?: number;
   message: string;
+}
+
+function extractRetryAfterSeconds(err: unknown, safeLower: string): number | undefined {
+  if (typeof err === 'object' && err !== null && 'retryAfterSeconds' in err) {
+    const val = Number((err as { retryAfterSeconds?: unknown }).retryAfterSeconds);
+    if (Number.isFinite(val) && val > 0) return Math.min(120, Math.ceil(val));
+  }
+  const match = safeLower.match(/retry(?:\s+after|\s+in)?\s+(\d+(?:\.\d+)?)\s*s/);
+  if (match) {
+    const parsed = Math.ceil(Number(match[1]));
+    if (Number.isFinite(parsed) && parsed > 0) return Math.min(120, parsed);
+  }
+  return undefined;
 }
 
 export function classifyGeminiApiError(
@@ -144,22 +165,26 @@ export function classifyGeminiApiError(
           : NaN
       : NaN;
   const maybeStatus = Number(rawStatus);
+  const retryAfterSeconds = extractRetryAfterSeconds(err, safeLower);
 
   if (
     maybeStatus === 429 ||
     safeLower.includes('resource_exhausted') ||
+    safeLower.includes('too many requests') ||
     safeLower.includes('quota') ||
     safeLower.includes('rate limit')
   ) {
     return {
       statusCode: 429,
       code: 'quota_exceeded',
+      retryable: true,
+      retryAfterSeconds: retryAfterSeconds ?? 10,
       message: isNe
         ? context === 'portal_guide'
-          ? 'पोर्टल गाइडको Gemini प्रयोग सीमा (quota/rate limit) हाल पूरा भएको छ। कृपया केही समयपछि फेरि प्रयास गर्नुहोस् वा FAQ पृष्ठ हेर्नुहोस्।'
+          ? 'पोर्टल गाइडमा अहिले धेरै अनुरोध आएका छन्। कृपया केही सेकेन्ड पर्खेर पुन: प्रयास गर्नुहोस्।'
           : 'तपाईंको Gemini API कुञ्जीको प्रयोग सीमा (quota/rate limit) पूरा भएको छ। कृपया Google AI Studio मा कोटा जाँच गर्नुहोस् वा केही समयपछि प्रयास गर्नुहोस्।'
         : context === 'portal_guide'
-          ? 'The Portal Guide has reached its temporary Gemini API usage limit. Please try again shortly or browse the FAQ and Help pages.'
+          ? 'Portal Guide is receiving many requests right now. Please wait a few seconds and click Retry.'
           : 'Your Gemini API key has reached its current rate limit or quota. Please wait a moment or check your Google AI Studio quota.',
     };
   }
@@ -180,42 +205,96 @@ export function classifyGeminiApiError(
     return {
       statusCode: 401,
       code: 'invalid_key',
+      retryable: false,
       message: isNe
         ? context === 'portal_guide'
           ? 'सर्भरको Gemini API कुञ्जी मान्य छैन वा अनुमति छैन। साइट प्रशासकले यसलाई जाँच गर्नुपर्छ।'
           : 'यो Gemini API कुञ्जी मान्य छैन वा पहुँच अनुमति छैन। कृपया Google AI Studio बाट सही कुञ्जी राख्नुहोस्।'
         : context === 'portal_guide'
-          ? 'Portal Guide is temporarily unavailable because the server Gemini API key could not be verified.'
+          ? 'Portal Guide AI could not verify the server Gemini API key. Please use the FAQ or Contact page while the administrator checks it.'
           : 'The provided Gemini API key was rejected or lacks permission. Please verify your key in Google AI Studio.',
     };
   }
 
-  if (maybeStatus === 404 || safeLower.includes('not_found') || safeLower.includes('model')) {
+  if (
+    maybeStatus === 404 ||
+    safeLower.includes('not_found') ||
+    (safeLower.includes('model') &&
+      (safeLower.includes('not found') ||
+        safeLower.includes('does not exist') ||
+        safeLower.includes('not supported') ||
+        safeLower.includes('unsupported') ||
+        safeLower.includes('unavailable')))
+  ) {
     return {
       statusCode: 502,
       code: 'model_unavailable',
+      retryable: false,
       message: isNe
         ? 'चयन गरिएको निःशुल्क-टियर Gemini मोडेल हाल उपलब्ध छैन। कृपया पछि फेरि प्रयास गर्नुहोस्।'
         : 'The configured free-tier Gemini model is currently unavailable for this API key. SwasthyaSetu will not silently switch to a paid model.',
     };
   }
 
-  if (safeLower.includes('abort') || safeLower.includes('timeout') || safeLower.includes('timed out')) {
+  if (
+    maybeStatus === 400 ||
+    safeLower.includes('invalid_argument') ||
+    safeLower.includes('invalid argument')
+  ) {
+    return {
+      statusCode: 400,
+      code: 'invalid_request',
+      retryable: false,
+      message: isNe
+        ? 'तपाईंको प्रश्न प्रक्रिया गर्न सकिएन। कृपया छोटो र स्पष्ट प्रश्न लेखेर पुन: प्रयास गर्नुहोस्।'
+        : 'That request could not be processed. Please rephrase your question concisely and try again.',
+    };
+  }
+
+  if (
+    maybeStatus === 504 ||
+    safeLower.includes('abort') ||
+    safeLower.includes('timeout') ||
+    safeLower.includes('timed out') ||
+    safeLower.includes('etimedout')
+  ) {
     return {
       statusCode: 504,
       code: 'timeout',
+      retryable: true,
       message: isNe
-        ? 'Gemini सेवाबाट जवाफ आउन समय लाग्यो। कृपया फेरि प्रयास गर्नुहोस्।'
-        : 'The request to Google Gemini timed out. Please try again.',
+        ? 'जवाफ आउन अपेक्षाभन्दा बढी समय लाग्यो। कृपया पुन: प्रयास गर्नुहोस्।'
+        : 'Portal Guide took too long to respond. Please click Retry to try again.',
+    };
+  }
+
+  if (
+    maybeStatus === 500 ||
+    maybeStatus === 502 ||
+    maybeStatus === 503 ||
+    safeLower.includes('overloaded') ||
+    safeLower.includes('unavailable') ||
+    safeLower.includes('bad gateway') ||
+    safeLower.includes('econnreset') ||
+    safeLower.includes('fetch failed')
+  ) {
+    return {
+      statusCode: 503,
+      code: 'provider_error',
+      retryable: true,
+      message: isNe
+        ? 'Google Gemini सेवामा अस्थायी व्यस्तता देखिएको छ। कृपया केही क्षणमा पुन: प्रयास गर्नुहोस्।'
+        : 'Google Gemini had a brief service interruption. Please click Retry in a few seconds.',
     };
   }
 
   return {
     statusCode: 502,
     code: 'provider_error',
+    retryable: true,
     message: isNe
-      ? 'Google Gemini सेवा हाल उपलब्ध छैन। कृपया केही समयपछि फेरि प्रयास गर्नुहोस्।'
-      : 'Google Gemini is temporarily unavailable right now. Please try again in a moment.',
+      ? 'Google Gemini बाट अहिले उत्तर प्राप्त गर्न सकिएन। कृपया पुन: प्रयास गर्नुहोस्।'
+      : 'Could not get an answer from Google Gemini right now. Please click Retry to try again.',
   };
 }
 

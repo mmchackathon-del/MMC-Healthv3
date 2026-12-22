@@ -1,6 +1,4 @@
 import { GoogleGenAI } from '@google/genai';
-import { en } from '../src/i18n/en.ts';
-import { ne } from '../src/i18n/ne.ts';
 import type {
   AiClassification,
   AiProviderConfigSummary,
@@ -16,17 +14,17 @@ import {
   validateGeminiApiKeyFormat,
 } from '../src/utils/aiSafety.ts';
 import {
-  buildPortalGuideKnowledgeContext,
-  findPortalGuideSuggestedLinks,
-  isClinicalPortalQuery,
-  resolvePortalGuideQuery,
-  type GuideSuggestedLink,
-} from '../src/utils/portalGuide.ts';
-import {
   APPROVED_FREE_TIER_GEMINI_MODELS,
   getGeminiServerEnv,
   getSupabaseServerEnv,
 } from './env.ts';
+import {
+  executePortalGuideQuery,
+  executePortalGuideStream,
+  type PortalGuideQueryParams,
+  type PortalGuideResult,
+  type PortalGuideStreamCallbacks,
+} from './portalGuideEngine.ts';
 
 const GEMINI_TIMEOUT_MS = 35_000;
 
@@ -72,25 +70,8 @@ export function buildKeyHint(apiKey: string): string {
 }
 
 // =========================================================================
-// Separate System Instructions for Portal Guide vs. AI Health Assistant
+// System Instruction for AI Health Assistant (Portal Guide prompt lives in portalGuideEngine.ts)
 // =========================================================================
-
-const PORTAL_GUIDE_SYSTEM_PROMPT = `You are SwasthyaSetu Portal Guide — a friendly, concise website navigation and support assistant for the SwasthyaSetu healthcare platform in Nepal.
-
-SCOPE (ONLY DO THESE):
-1. Help visitors navigate SwasthyaSetu pages (Hospitals, Doctors, Appointments, Medicines, Pregnancy & Mother Care, Medical Records, Messages & Calls, Easy Mode, Onboarding, Settings, Profile, Help, FAQ, Contact Support, Emergency 102).
-2. Answer questions using the official SwasthyaSetu FAQ and platform support knowledge provided in the prompt.
-3. Explain account registration, sign-in, password reset, appointment booking steps, and privacy controls.
-4. Explain honestly that the separate AI Health Assistant tab accepts a patient's own optional Gemini API key (BYOK) for general health education.
-5. Keep answers short, simple, warm, and accessible (2–5 concise sentences). Write plain text only—do not use Markdown asterisks like **bold** or *italic*.
-6. Prioritize the user's requested language: English or Nepali (नेपाली). If the user writes in Nepali, reply in clear, natural Nepali.
-7. Guide users directly to the real SwasthyaSetu page routes listed in the knowledge context (for example /doctors, /appointments, /hospitals) and explain briefly what steps to take. If a FAQ entry notes an older phase/rollout limitation, mention that availability depends on backend configuration.
-
-STRICT SAFETY & BOUNDARIES (NEVER VIOLATE):
-- NEVER diagnose illnesses, interpret medical symptoms, prescribe medicines, or recommend dosages.
-- If a user asks a medical/symptom/dosage question, politely explain that Portal Guide is for website navigation only, and direct them to the AI Health Assistant tab or a verified doctor.
-- For urgent symptoms or emergencies in Nepal, direct them immediately to Nepal Ambulance Service 102, Police 100, or the nearest emergency room.
-- Never fabricate platform features, phone numbers, URLs, or medical facts not present in the provided knowledge context.`;
 
 const HEALTH_ASSISTANT_SYSTEM_PROMPT = `You are SwasthyaSetu AI Health Assistant — a strictly educational, non-clinical healthcare information companion built for Nepal and global users.
 
@@ -159,148 +140,20 @@ export async function getPublicAiStatus(): Promise<AiStatusResponse> {
 }
 
 // =========================================================================
-// Portal Guide (Owner's Server GEMINI_API_KEY ONLY)
+// Portal Guide (Owner's Server GEMINI_API_KEY ONLY — gemini-3.5-flash-lite)
 // =========================================================================
 
-export async function runPortalGuideQuery(params: {
-  query: string;
-  language: 'en' | 'ne';
-  currentPath?: string;
-  history: Array<{ role: 'user' | 'assistant'; content: string }>;
-}): Promise<{
-  ok: boolean;
-  statusCode: number;
-  title?: string;
-  answer?: string;
-  matchedFrom?: 'emergency_guard' | 'medical_boundary' | 'gemini_guide';
-  links?: GuideSuggestedLink[];
-  model?: string;
-  error?: string;
-  errorCode?: string;
-}> {
-  const isNe = params.language === 'ne';
-  const faqItems = isNe ? ne.faqSection.items : en.faqSection.items;
+export async function runPortalGuideQuery(
+  params: PortalGuideQueryParams
+): Promise<PortalGuideResult> {
+  return executePortalGuideQuery(params);
+}
 
-  // 1. Immediate emergency referral (never waits for network/LLM)
-  const emergency = detectEmergencySignal(params.query);
-  if (emergency.isEmergency) {
-    const ref = resolvePortalGuideQuery({
-      query: params.query,
-      language: params.language,
-      faqItems,
-      currentPath: params.currentPath,
-    });
-    return {
-      ok: true,
-      statusCode: 200,
-      title: ref.title,
-      answer: ref.answer,
-      matchedFrom: 'emergency_guard',
-      links: ref.links,
-      model: 'safety-guard',
-    };
-  }
-
-  // 2. Keep Portal Guide strictly focused on navigation & FAQ (redirect clinical symptom queries)
-  if (isClinicalPortalQuery(params.query)) {
-    const ref = resolvePortalGuideQuery({
-      query: params.query,
-      language: params.language,
-      faqItems,
-      currentPath: params.currentPath,
-    });
-    return {
-      ok: true,
-      statusCode: 200,
-      title: ref.title,
-      answer: ref.answer,
-      matchedFrom: 'medical_boundary',
-      links: ref.links,
-      model: 'safety-guard',
-    };
-  }
-
-  // 3. Require owner's server-side GEMINI_API_KEY
-  const gemini = getGeminiServerEnv();
-  if (!gemini.configured) {
-    return {
-      ok: false,
-      statusCode: 503,
-      errorCode: 'owner_key_missing',
-      error: isNe
-        ? 'पोर्टल गाइडको Google Gemini सेवा हाल सेटअप गरिएको छैन। कृपया तलका छिटो लिङ्कहरू वा FAQ पृष्ठ प्रयोग गर्नुहोस्।'
-        : 'Portal Guide AI is temporarily unavailable because the site owner has not configured GEMINI_API_KEY on the server yet.',
-      links: findPortalGuideSuggestedLinks({
-        query: params.query,
-        language: params.language,
-        faqItems,
-        currentPath: params.currentPath,
-      }),
-    };
-  }
-
-  const knowledgeContext = buildPortalGuideKnowledgeContext(faqItems, params.language);
-  const recentHistory = params.history.slice(-4).map((m) =>
-    m.role === 'user'
-      ? { type: 'user_input' as const, content: [{ type: 'text' as const, text: m.content.slice(0, 400) }] }
-      : { type: 'model_output' as const, content: [{ type: 'text' as const, text: m.content.slice(0, 500) }] }
-  );
-
-  const userPrompt = `Current page path: ${params.currentPath || '/'}\n\n${knowledgeContext}\n\nUser question: ${params.query}`;
-
-  try {
-    const ai = createGeminiClient(gemini.apiKey);
-    const interaction = await withTimeout(
-      ai.interactions.create({
-        model: gemini.model,
-        system_instruction: PORTAL_GUIDE_SYSTEM_PROMPT,
-        input: [
-          ...recentHistory,
-          { type: 'user_input', content: [{ type: 'text', text: userPrompt }] },
-        ],
-        generation_config: {
-          thinking_level: 'minimal',
-        },
-        store: false,
-      })
-    );
-
-    const text = interaction.output_text?.trim();
-    if (!text) {
-      throw new Error('Empty response from Gemini.');
-    }
-
-    const links = findPortalGuideSuggestedLinks({
-      query: params.query,
-      language: params.language,
-      faqItems,
-      currentPath: params.currentPath,
-    });
-
-    return {
-      ok: true,
-      statusCode: 200,
-      title: isNe ? 'पोर्टल गाइड (Gemini)' : 'Portal Guide (Gemini)',
-      answer: sanitizeApiKeyFromText(text, gemini.apiKey),
-      matchedFrom: 'gemini_guide',
-      links,
-      model: gemini.model,
-    };
-  } catch (err) {
-    const classified = classifyGeminiApiError(err, params.language, 'portal_guide', gemini.apiKey);
-    return {
-      ok: false,
-      statusCode: classified.statusCode,
-      errorCode: classified.code,
-      error: classified.message,
-      links: findPortalGuideSuggestedLinks({
-        query: params.query,
-        language: params.language,
-        faqItems,
-        currentPath: params.currentPath,
-      }),
-    };
-  }
+export async function runPortalGuideStream(
+  params: PortalGuideQueryParams,
+  callbacks: PortalGuideStreamCallbacks
+): Promise<void> {
+  return executePortalGuideStream(params, callbacks);
 }
 
 // =========================================================================

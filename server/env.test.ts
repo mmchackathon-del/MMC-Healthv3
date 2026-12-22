@@ -2,8 +2,10 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   DEFAULT_GEMINI_MODEL,
+  PORTAL_GUIDE_MODEL,
   getCronSecret,
   getGeminiServerEnv,
+  getPortalGuideServerEnv,
   getSupabaseServerEnv,
   getTurnEnvConfig,
   getVapidEnvConfig,
@@ -84,6 +86,20 @@ test('getGeminiServerEnv enforces free-tier model allowlist and rejects placehol
   });
   assert.equal(paidAttempt.model, DEFAULT_GEMINI_MODEL);
   assert.equal(paidAttempt.configuredModelRejected, true);
+});
+
+test('getPortalGuideServerEnv defaults to gemini-3.5-flash-lite while preserving Health Assistant model', () => {
+  const pgDefault = getPortalGuideServerEnv({ GEMINI_API_KEY: 'AIzaSyFakeKeyForUnitTest1234567890' });
+  assert.equal(pgDefault.configured, true);
+  assert.equal(pgDefault.model, PORTAL_GUIDE_MODEL);
+  assert.equal(pgDefault.model, 'gemini-3.5-flash-lite');
+
+  const pgRejected = getPortalGuideServerEnv({
+    GEMINI_API_KEY: 'AIzaSyFakeKeyForUnitTest1234567890',
+    PORTAL_GUIDE_MODEL: 'gpt-4o',
+  });
+  assert.equal(pgRejected.model, 'gemini-3.5-flash-lite');
+  assert.equal(pgRejected.configuredModelRejected, true);
 });
 
 test('verifyCronSecretHeader uses timing-safe Bearer match and rejects weak/empty secrets', () => {

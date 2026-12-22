@@ -3,12 +3,14 @@ import {
   getPublicAiStatus,
   runHealthAssistantQuery,
   runPortalGuideQuery,
+  runPortalGuideStream,
   testOwnerGeminiConnection,
   testPatientGeminiKey,
 } from './aiProviders.ts';
 import { createRateLimiter, verifyBearerUser } from './auth.ts';
 import { getSupabaseServerEnv } from './env.ts';
 import {
+  applySecurityHeaders,
   enforceHttpMethod,
   getHeader,
   readJsonBody,
@@ -29,6 +31,15 @@ function getClientIpKey(req: NodeHttpRequest): string {
   }
   const remote = req.socket?.remoteAddress;
   return remote ? `ip:${remote.slice(0, 64)}` : 'ip:unknown';
+}
+
+function writeSseEvent(res: NodeHttpResponse, event: string, data: unknown): void {
+  if (res.writableEnded) return;
+  res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+  const maybeFlush = (res as unknown as { flush?: () => void }).flush;
+  if (typeof maybeFlush === 'function') {
+    maybeFlush.call(res);
+  }
 }
 
 export async function handlePublicAiStatusRequest(
@@ -67,12 +78,15 @@ export async function handlePortalGuideRequest(
 
   const rateKey = getClientIpKey(req);
   if (!checkPortalGuideRateLimit(rateKey)) {
+    res.setHeader('Retry-After', '15');
     sendJson(
       res,
       429,
       {
         errorCode: 'rate_limit',
-        error: 'Too many Portal Guide requests. Please wait a minute before asking again.',
+        retryable: true,
+        retryAfterSeconds: 15,
+        error: 'Too many Portal Guide requests. Please wait a few seconds before asking again.',
       },
       'no-store'
     );
@@ -83,7 +97,16 @@ export async function handlePortalGuideRequest(
   try {
     body = await readJsonBody(req, 16_384);
   } catch (err) {
-    sendJson(res, 400, { error: err instanceof Error ? err.message : 'Invalid request payload.' }, 'no-store');
+    sendJson(
+      res,
+      400,
+      {
+        errorCode: 'invalid_request',
+        retryable: false,
+        error: err instanceof Error ? err.message : 'Invalid request payload.',
+      },
+      'no-store'
+    );
     return;
   }
 
@@ -99,52 +122,157 @@ export async function handlePortalGuideRequest(
         ((item as { role?: unknown }).role === 'user' || (item as { role?: unknown }).role === 'assistant') &&
         typeof (item as { content?: unknown }).content === 'string'
     )
-    .slice(-4)
-    .map((item) => ({ role: item.role, content: item.content.slice(0, 500) }));
+    .slice(-2)
+    .map((item) => ({ role: item.role, content: item.content.slice(0, 320) }));
 
   if (!query || query.length < 2 || query.length > 500) {
     sendJson(
       res,
       400,
-      { error: 'Please enter a question between 2 and 500 characters.' },
-      'no-store'
-    );
-    return;
-  }
-
-  const result = await runPortalGuideQuery({
-    query,
-    language,
-    currentPath,
-    history,
-  });
-
-  if (!result.ok) {
-    sendJson(
-      res,
-      result.statusCode,
       {
-        error: result.error,
-        errorCode: result.errorCode,
-        links: result.links ?? [],
+        errorCode: 'invalid_request',
+        retryable: false,
+        error:
+          language === 'ne'
+            ? 'कृपया २ देखि ५०० अक्षरभित्रको प्रश्न लेख्नुहोस्।'
+            : 'Please enter a question between 2 and 500 characters.',
       },
       'no-store'
     );
     return;
   }
 
-  sendJson(
-    res,
-    200,
-    {
-      title: result.title,
-      answer: result.answer,
-      matchedFrom: result.matchedFrom,
-      links: result.links ?? [],
-      model: result.model,
-    },
-    'no-store'
-  );
+  const acceptHeader = (getHeader(req, 'accept') || '').toLowerCase();
+  const wantsStream = body.stream === true || acceptHeader.includes('text/event-stream');
+
+  const controller = new AbortController();
+  const onResponseClose = () => {
+    if (!res.writableEnded) {
+      controller.abort();
+    }
+  };
+  res.on?.('close', onResponseClose);
+
+  try {
+    if (wantsStream) {
+      let headersSent = false;
+      await runPortalGuideStream(
+        {
+          query,
+          language,
+          currentPath,
+          history,
+          signal: controller.signal,
+        },
+        {
+          onStart(meta) {
+            if (controller.signal.aborted || res.writableEnded) return;
+            headersSent = true;
+            applySecurityHeaders(res);
+            res.statusCode = 200;
+            res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+            res.setHeader('Cache-Control', 'no-cache, no-transform');
+            res.setHeader('Connection', 'keep-alive');
+            res.setHeader('X-Accel-Buffering', 'no');
+            const maybeFlushHeaders = (res as unknown as { flushHeaders?: () => void }).flushHeaders;
+            if (typeof maybeFlushHeaders === 'function') {
+              maybeFlushHeaders.call(res);
+            }
+            writeSseEvent(res, 'start', meta);
+          },
+          onDelta(text) {
+            if (!headersSent || controller.signal.aborted || res.writableEnded) return;
+            writeSseEvent(res, 'delta', { text });
+          },
+          onComplete(result) {
+            if (!headersSent || controller.signal.aborted || res.writableEnded) return;
+            writeSseEvent(res, 'done', {
+              title: result.title,
+              answer: result.answer,
+              matchedFrom: result.matchedFrom,
+              links: result.links,
+              model: result.model,
+              cached: result.cached ?? false,
+            });
+            res.end();
+          },
+          onError(err, started) {
+            if (controller.signal.aborted || res.writableEnded) return;
+            if (!started || !headersSent) {
+              if (err.retryAfterSeconds) {
+                res.setHeader('Retry-After', String(err.retryAfterSeconds));
+              }
+              sendJson(
+                res,
+                err.statusCode,
+                {
+                  error: err.error,
+                  errorCode: err.errorCode,
+                  retryable: err.retryable,
+                  retryAfterSeconds: err.retryAfterSeconds,
+                  links: err.links ?? [],
+                },
+                'no-store'
+              );
+              return;
+            }
+            writeSseEvent(res, 'error', {
+              error: err.error,
+              errorCode: err.errorCode,
+              retryable: err.retryable,
+              retryAfterSeconds: err.retryAfterSeconds,
+              links: err.links ?? [],
+            });
+            res.end();
+          },
+        }
+      );
+      return;
+    }
+
+    const result = await runPortalGuideQuery({
+      query,
+      language,
+      currentPath,
+      history,
+      signal: controller.signal,
+    });
+
+    if (!result.ok) {
+      if (result.retryAfterSeconds) {
+        res.setHeader('Retry-After', String(result.retryAfterSeconds));
+      }
+      sendJson(
+        res,
+        result.statusCode,
+        {
+          error: result.error,
+          errorCode: result.errorCode,
+          retryable: result.retryable,
+          retryAfterSeconds: result.retryAfterSeconds,
+          links: result.links ?? [],
+        },
+        'no-store'
+      );
+      return;
+    }
+
+    sendJson(
+      res,
+      200,
+      {
+        title: result.title,
+        answer: result.answer,
+        matchedFrom: result.matchedFrom,
+        links: result.links ?? [],
+        model: result.model,
+        cached: result.cached ?? false,
+      },
+      'no-store'
+    );
+  } finally {
+    res.off?.('close', onResponseClose);
+  }
 }
 
 export async function handleHealthAssistantTestKeyRequest(

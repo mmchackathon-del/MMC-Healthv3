@@ -7,6 +7,7 @@ import {
   Maximize2,
   Minimize2,
   PhoneCall,
+  RotateCcw,
   Send,
   ShieldAlert,
   Sparkles,
@@ -14,10 +15,11 @@ import {
   X,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
-import { sendPortalGuidePrompt } from '../../lib/aiAssistantService';
+import { sendPortalGuidePromptStream } from '../../lib/aiAssistantService';
 import { SwasthyaSetuMark } from '../brand/SwasthyaSetuLogo';
 import {
   getContextAwareGuideSuggestions,
+  isFollowUpPortalQuery,
   type GuideSuggestedLink,
 } from '../../utils/portalGuide';
 
@@ -28,6 +30,30 @@ interface GuideTurn {
   answer: string;
   matchedFrom: 'emergency_guard' | 'medical_boundary' | 'gemini_guide' | 'error';
   links: GuideSuggestedLink[];
+  streaming?: boolean;
+  errorCode?: string;
+  retryable?: boolean;
+}
+
+function getFriendlyErrorTitle(errorCode: string | undefined, language: 'en' | 'ne'): string {
+  const isNe = language === 'ne';
+  switch (errorCode) {
+    case 'rate_limit':
+    case 'quota_exceeded':
+      return isNe ? 'धेरै अनुरोध सीमा पुग्यो' : 'Too many requests right now';
+    case 'timeout':
+      return isNe ? 'जवाफ आउन समय लाग्यो' : 'Response timed out';
+    case 'invalid_request':
+      return isNe ? 'कृपया प्रश्न जाँच गर्नुहोस्' : 'Please check your question';
+    case 'owner_key_missing':
+    case 'invalid_key':
+    case 'model_unavailable':
+      return isNe ? 'पोर्टल गाइड सेटअप आवश्यक छ' : 'Portal Guide setup issue';
+    case 'provider_error':
+      return isNe ? 'सेवामा अस्थायी अवरोध' : 'Brief service interruption';
+    default:
+      return isNe ? 'जडान समस्या देखियो' : 'Connection issue';
+  }
 }
 
 export function PortalGuideWidget() {
@@ -38,6 +64,8 @@ export function PortalGuideWidget() {
   const [sending, setSending] = useState(false);
   const [turns, setTurns] = useState<GuideTurn[]>([]);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const inFlightRef = useRef(false);
+  const abortControllerRef = useRef<AbortController | null>(null);
 
   const contextSuggestions = useMemo(
     () => getContextAwareGuideSuggestions(currentPath, language),
@@ -51,6 +79,12 @@ export function PortalGuideWidget() {
   }, []);
 
   useEffect(() => {
+    return () => {
+      abortControllerRef.current?.abort();
+    };
+  }, []);
+
+  useEffect(() => {
     if (open && scrollRef.current) {
       if (turns.length > 0 || sending) {
         scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
@@ -58,7 +92,7 @@ export function PortalGuideWidget() {
         scrollRef.current.scrollTop = 0;
       }
     }
-  }, [open, turns.length, sending]);
+  }, [open, turns, sending]);
 
   useEffect(() => {
     const handleEsc = (e: KeyboardEvent) => {
@@ -70,64 +104,156 @@ export function PortalGuideWidget() {
     return () => document.removeEventListener('keydown', handleEsc);
   }, [open]);
 
-  const submitQuery = async (rawQuery: string) => {
+  const submitQuery = async (rawQuery: string, replaceTurnId?: string) => {
     const cleaned = rawQuery.trim();
-    if (!cleaned || sending) return;
+    if (!cleaned || inFlightRef.current) return;
 
-    const historyPayload = turns
-      .filter((turn) => turn.matchedFrom === 'gemini_guide')
-      .slice(-2)
-      .flatMap((turn) => [
-        { role: 'user' as const, content: turn.query },
-        { role: 'assistant' as const, content: turn.answer },
-      ]);
+    const turnId = replaceTurnId || `pg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
 
-    setInput('');
-    setSending(true);
-
-    const res = await sendPortalGuidePrompt({
-      query: cleaned,
-      language,
-      currentPath,
-      history: historyPayload,
-    });
-
-    setSending(false);
-    const id = `pg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-
-    if (!res.ok || !res.data) {
-      setTurns((prev) => [
-        ...prev,
-        {
-          id,
-          query: cleaned,
-          title:
-            language === 'ne'
-              ? 'पोर्टल गाइड अस्थायी रूपमा उपलब्ध छैन'
-              : 'Portal Guide temporarily unavailable',
-          answer:
-            res.error ||
-            (language === 'ne'
-              ? 'अहिले उत्तर ल्याउन सकिएन। कृपया फेरि प्रयास गर्नुहोस् वा FAQ पृष्ठ हेर्नुहोस्।'
-              : 'Unable to reach Gemini right now. Please try again shortly or use the quick links below.'),
-          matchedFrom: 'error',
-          links: res.links ?? [],
-        },
-      ]);
+    if (cleaned.length < 2) {
+      const validationTurn: GuideTurn = {
+        id: turnId,
+        query: cleaned,
+        title: getFriendlyErrorTitle('invalid_request', language),
+        answer:
+          language === 'ne'
+            ? 'कृपया कम्तीमा २ अक्षरको प्रश्न लेख्नुहोस्।'
+            : 'Please enter at least 2 characters so Portal Guide can help.',
+        matchedFrom: 'error',
+        errorCode: 'invalid_request',
+        retryable: false,
+        links: [],
+      };
+      setTurns((prev) =>
+        replaceTurnId
+          ? prev.map((t) => (t.id === replaceTurnId ? validationTurn : t))
+          : [...prev, validationTurn]
+      );
       return;
     }
 
-    setTurns((prev) => [
-      ...prev,
+    // Send prior context only for follow-up queries to keep standalone prompts fast & lean
+    const historyPayload = isFollowUpPortalQuery(cleaned)
+      ? turns
+          .filter((turn) => turn.matchedFrom === 'gemini_guide' && !turn.streaming)
+          .slice(-1)
+          .flatMap((turn) => [
+            { role: 'user' as const, content: turn.query },
+            { role: 'assistant' as const, content: turn.answer },
+          ])
+      : [];
+
+    inFlightRef.current = true;
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
+    if (!replaceTurnId) {
+      setInput('');
+    }
+    setSending(true);
+
+    const placeholderTurn: GuideTurn = {
+      id: turnId,
+      query: cleaned,
+      title: language === 'ne' ? 'पोर्टल गाइड' : 'Portal Guide',
+      answer: '',
+      matchedFrom: 'gemini_guide',
+      links: [],
+      streaming: true,
+    };
+
+    setTurns((prev) =>
+      replaceTurnId
+        ? prev.map((t) => (t.id === replaceTurnId ? placeholderTurn : t))
+        : [...prev, placeholderTurn]
+    );
+
+    const res = await sendPortalGuidePromptStream(
       {
-        id,
         query: cleaned,
-        title: res.data!.title,
-        answer: res.data!.answer,
-        matchedFrom: res.data!.matchedFrom,
-        links: res.data!.links,
+        language,
+        currentPath,
+        history: historyPayload,
+        signal: controller.signal,
       },
-    ]);
+      {
+        onStart(meta) {
+          setTurns((prev) =>
+            prev.map((t) =>
+              t.id === turnId
+                ? {
+                    ...t,
+                    title: meta.title,
+                    matchedFrom: meta.matchedFrom,
+                    links: meta.links,
+                    streaming: true,
+                  }
+                : t
+            )
+          );
+        },
+        onDelta(_chunk, accumulated) {
+          setTurns((prev) =>
+            prev.map((t) =>
+              t.id === turnId
+                ? {
+                    ...t,
+                    answer: accumulated,
+                    streaming: true,
+                  }
+                : t
+            )
+          );
+        },
+      }
+    );
+
+    inFlightRef.current = false;
+    if (abortControllerRef.current === controller) {
+      abortControllerRef.current = null;
+    }
+    setSending(false);
+
+    if (!res.ok || !res.data) {
+      setTurns((prev) =>
+        prev.map((t) =>
+          t.id === turnId
+            ? {
+                ...t,
+                title: getFriendlyErrorTitle(res.errorCode, language),
+                answer:
+                  res.error ||
+                  (language === 'ne'
+                    ? 'उत्तर प्राप्त गर्न सकिएन। कृपया पुन: प्रयास गर्नुहोस्।'
+                    : 'Could not get an answer right now. Please click Retry.'),
+                matchedFrom: 'error',
+                errorCode: res.errorCode,
+                retryable: res.retryable ?? true,
+                links: res.links ?? [],
+                streaming: false,
+              }
+            : t
+        )
+      );
+      return;
+    }
+
+    setTurns((prev) =>
+      prev.map((t) =>
+        t.id === turnId
+          ? {
+              ...t,
+              title: res.data!.title,
+              answer: res.data!.answer,
+              matchedFrom: res.data!.matchedFrom,
+              links: res.data!.links,
+              streaming: false,
+              errorCode: undefined,
+              retryable: undefined,
+            }
+          : t
+      )
+    );
   };
 
   const handleFormSubmit = (e: React.FormEvent) => {
@@ -274,13 +400,34 @@ export function PortalGuideWidget() {
                   <p className="flex items-center gap-1.5 text-sm font-semibold text-ink">
                     {turn.matchedFrom === 'error' ? (
                       <AlertCircle className="h-4 w-4 shrink-0 text-danger" aria-hidden="true" />
+                    ) : turn.streaming ? (
+                      <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-brand" aria-hidden="true" />
                     ) : null}
                     <span>{turn.title}</span>
                   </p>
-                  <p className="mt-1 whitespace-pre-line text-xs leading-relaxed text-ink-secondary">
-                    {turn.answer}
-                  </p>
-                  {turn.links.length > 0 ? (
+                  {turn.streaming && !turn.answer ? (
+                    <p className="mt-1.5 text-xs text-ink-muted">
+                      {language === 'ne' ? 'उत्तर तयार हुँदैछ...' : 'Generating quick guide reply...'}
+                    </p>
+                  ) : (
+                    <p className="mt-1 whitespace-pre-line text-xs leading-relaxed text-ink-secondary">
+                      {turn.answer}
+                    </p>
+                  )}
+                  {turn.matchedFrom === 'error' && turn.retryable !== false ? (
+                    <div className="mt-2.5">
+                      <button
+                        type="button"
+                        disabled={sending}
+                        onClick={() => void submitQuery(turn.query, turn.id)}
+                        className="inline-flex min-h-8 items-center gap-1.5 rounded-lg border border-border-strong bg-surface px-2.5 py-1 text-xs font-semibold text-ink hover:border-brand hover:text-brand disabled:opacity-50 cursor-pointer cc-transition"
+                      >
+                        <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>{language === 'ne' ? 'पुन: प्रयास गर्नुहोस्' : 'Retry'}</span>
+                      </button>
+                    </div>
+                  ) : null}
+                  {turn.links.length > 0 && !turn.streaming ? (
                     <div className="mt-3 flex flex-wrap gap-2">
                       {turn.links.map((link) => (
                         <button
@@ -309,13 +456,6 @@ export function PortalGuideWidget() {
                 </div>
               </div>
             ))}
-
-            {sending ? (
-              <div className="mr-4 flex items-center gap-2 rounded-xl border border-border bg-surface-subtle px-3.5 py-3 text-xs text-ink-muted">
-                <Loader2 className="h-4 w-4 animate-spin text-brand" aria-hidden="true" />
-                <span>{language === 'ne' ? 'Gemini बाट उत्तर तयार हुँदैछ...' : 'Asking Gemini Portal Guide...'}</span>
-              </div>
-            ) : null}
           </div>
 
           {/* Input & Escalation Footer */}

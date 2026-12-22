@@ -107,6 +107,7 @@ export function getTurnEnvConfig(env: Record<string, string | undefined> = proce
 }
 
 export const DEFAULT_GEMINI_MODEL = 'gemini-helium';
+export const PORTAL_GUIDE_MODEL: ApprovedGeminiModel = 'gemini-3.5-flash-lite';
 export const APPROVED_FREE_TIER_GEMINI_MODELS = ['gemini-helium', 'gemini-3.5-flash-lite'] as const;
 export type ApprovedGeminiModel = (typeof APPROVED_FREE_TIER_GEMINI_MODELS)[number];
 
@@ -126,6 +127,21 @@ export function getGeminiServerEnv(env: Record<string, string | undefined> = pro
     apiKey: configured ? rawKey : '',
     configured,
     model: isApproved ? (requestedModel as ApprovedGeminiModel) : DEFAULT_GEMINI_MODEL,
+    configuredModelRejected: Boolean(requestedModel && !isApproved),
+  };
+}
+
+export function getPortalGuideServerEnv(
+  env: Record<string, string | undefined> = process.env
+): GeminiServerEnv {
+  const rawKey = (env.GEMINI_API_KEY || '').trim();
+  const configured = Boolean(rawKey && rawKey !== 'MY_GEMINI_API_KEY');
+  const requestedModel = (env.PORTAL_GUIDE_MODEL || '').trim();
+  const isApproved = (APPROVED_FREE_TIER_GEMINI_MODELS as readonly string[]).includes(requestedModel);
+  return {
+    apiKey: configured ? rawKey : '',
+    configured,
+    model: isApproved ? (requestedModel as ApprovedGeminiModel) : PORTAL_GUIDE_MODEL,
     configuredModelRejected: Boolean(requestedModel && !isApproved),
   };
 }

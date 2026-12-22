@@ -86,7 +86,26 @@ test('classifyGeminiApiError maps quota, invalid key, model, and timeout errors 
     'portal_guide'
   );
   assert.equal(missingModel.code, 'model_unavailable');
+  assert.equal(missingModel.retryable, false);
   assert.ok(missingModel.message.toLowerCase().includes('paid model'));
+
+  const overloaded = classifyGeminiApiError(
+    Object.assign(new Error('503 The model is overloaded. Please try again later.'), { status: 503 }),
+    'en',
+    'portal_guide'
+  );
+  assert.equal(overloaded.statusCode, 503);
+  assert.equal(overloaded.code, 'provider_error');
+  assert.equal(overloaded.retryable, true);
+
+  const badArg = classifyGeminiApiError(
+    Object.assign(new Error('400 INVALID_ARGUMENT: Invalid content'), { status: 400 }),
+    'en',
+    'portal_guide'
+  );
+  assert.equal(badArg.statusCode, 400);
+  assert.equal(badArg.code, 'invalid_request');
+  assert.equal(badArg.retryable, false);
 });
 
 test('Safety boundary flags prescriptive or diagnostic directives cleanly', () => {

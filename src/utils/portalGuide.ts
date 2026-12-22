@@ -402,6 +402,76 @@ export function findPortalGuideSuggestedLinks(params: {
   return params.currentPath ? getContextAwareGuideSuggestions(params.currentPath, params.language).slice(0, 2) : [];
 }
 
+export function isFollowUpPortalQuery(query: string): boolean {
+  const trimmed = query.trim().toLowerCase();
+  if (!trimmed) return false;
+  const wordCount = trimmed.split(/\s+/).length;
+  if (
+    /^(and |what about|how about|where is it|where is that|can i|do i|why|more|details|tell me more|explain|next|that|this|yes|no|ok|okay|नेपालीमा|अनि|त्यो|कहाँ|कसरी|थप)\b/i.test(
+      trimmed
+    )
+  ) {
+    return true;
+  }
+  return wordCount <= 4 && /\b(it|that|this|them|there|those|त्यो|यो|त्यहाँ)\b/i.test(trimmed);
+}
+
+const COMPACT_ROUTE_SUMMARY = [
+  '/ (Home), /hospitals (Hospitals & Map), /doctors (Verified Doctors), /appointments (Book/Manage Visits UTC+05:45)',
+  '/medicines (Prescriptions & Reminders), /maternal-care (Pregnancy & Mother Care), /records (Private Medical Records)',
+  '/messages (Chat & Video Calls), /ai-assistant (BYOK Educational Health AI), /easy-mode (Large Text & Read-Aloud)',
+  '/onboarding (Guided Tour), /settings (Theme/Language), /profile (Account), /signin & /register & /forgot-password (Auth)',
+  '/emergency (Nepal 102/100/101), /faq (FAQ), /help (Help Centre), /contact (Human Support)',
+].join('\n');
+
+export function buildConcisePortalGuideContext(
+  faqItems: readonly FaqContentItem[],
+  language: 'en' | 'ne',
+  query: string,
+  currentPath = '/'
+): string {
+  const lower = query.trim().toLowerCase();
+  const tokens = lower.split(/\s+/).filter((t) => t.length >= 2);
+
+  let matchedTopicText = '';
+  let bestTopicScore = 0;
+  for (const topic of GUIDE_TOPICS) {
+    let score = 0;
+    for (const kw of [...topic.keywordsEn, ...topic.keywordsNe]) {
+      if (lower.includes(kw.toLowerCase())) {
+        score += kw.includes(' ') ? 3 : 2;
+      }
+    }
+    if (score > bestTopicScore) {
+      bestTopicScore = score;
+      matchedTopicText = language === 'ne' ? topic.answerNe : topic.answerEn;
+    }
+  }
+
+  const rankedFaqs = faqItems
+    .filter((item) => !/phase\s*[12]\b|not yet\b/i.test(item.answer))
+    .map((item) => {
+      const haystack = `${item.question} ${item.answer} ${item.category}`.toLowerCase();
+      let score = 0;
+      for (const tok of tokens) {
+        if (haystack.includes(tok)) score += 1;
+      }
+      return { item, score };
+    })
+    .filter((entry) => entry.score > 0)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 2)
+    .map((entry) => `Q: ${entry.item.question}\nA: ${entry.item.answer}`);
+
+  const topicBlock = matchedTopicText ? `\n\nWORKFLOW GUIDE:\n${matchedTopicText}` : '';
+  const faqBlock =
+    rankedFaqs.length > 0
+      ? `\n\nRELEVANT FAQ:\n${rankedFaqs.join('\n')}`
+      : '';
+
+  return `Language: ${language === 'ne' ? 'Nepali (नेपाली)' : 'English'} | Page: ${currentPath || '/'}\nROUTES:\n${COMPACT_ROUTE_SUMMARY}${topicBlock}${faqBlock}`;
+}
+
 export function buildPortalGuideKnowledgeContext(
   faqItems: readonly FaqContentItem[],
   language: 'en' | 'ne'
