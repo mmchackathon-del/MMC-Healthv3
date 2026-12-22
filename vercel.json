@@ -1,0 +1,83 @@
+{
+  "version": 2,
+  "buildCommand": "npm run build",
+  "outputDirectory": "dist",
+  "functions": {
+    "api/**/*.ts": {
+      "maxDuration": 30
+    }
+  },
+  "crons": [
+    {
+      "path": "/api/push/cron",
+      "schedule": "0 2 * * *"
+    }
+  ],
+  "headers": [
+    {
+      "source": "/sw.js",
+      "headers": [
+        { "key": "Cache-Control", "value": "no-cache, no-store, must-revalidate" },
+        { "key": "Service-Worker-Allowed", "value": "/" }
+      ]
+    },
+    {
+      "source": "/(.*)",
+      "headers": [
+        { "key": "X-Content-Type-Options", "value": "nosniff" },
+        { "key": "Referrer-Policy", "value": "strict-origin-when-cross-origin" },
+        { "key": "Permissions-Policy", "value": "geolocation=(self), camera=(self), microphone=(self)" }
+      ]
+    }
+  ],
+  "rewrites": [
+    {
+      "source": "/api/admin/ai-config",
+      "destination": "/api/admin?__route=ai-config"
+    },
+    {
+      "source": "/api/admin/ai-config/test",
+      "destination": "/api/admin?__route=ai-config/test"
+    },
+    {
+      "source": "/api/admin/doctor-applications",
+      "destination": "/api/admin?__route=doctor-applications"
+    },
+    {
+      "source": "/api/admin/integrations-status",
+      "destination": "/api/admin?__route=integrations-status"
+    },
+    {
+      "source": "/api/ai/status",
+      "destination": "/api/ai?__route=status"
+    },
+    {
+      "source": "/api/ai/portal-guide",
+      "destination": "/api/ai?__route=portal-guide"
+    },
+    {
+      "source": "/api/ai/health-assistant",
+      "destination": "/api/ai?__route=health-assistant"
+    },
+    {
+      "source": "/api/ai/health-assistant/test-key",
+      "destination": "/api/ai?__route=health-assistant/test-key"
+    },
+    {
+      "source": "/api/push/status",
+      "destination": "/api/push?__route=status"
+    },
+    {
+      "source": "/api/push/subscribe",
+      "destination": "/api/push?__route=subscribe"
+    },
+    {
+      "source": "/api/push/test",
+      "destination": "/api/push?__route=test"
+    },
+    {
+      "source": "/((?!api/).*)",
+      "destination": "/index.html"
+    }
+  ]
+}

@@ -1,0 +1,406 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* SwasthyaSetu (स्वास्थ्य सेतु) Design Tokens — 70/20/10 Healthcare Palette Architecture */
+/* Default Palette: Himalayan Care */
+:root {
+  --cc-canvas: #f3f7f6;
+  --cc-surface: #ffffff;
+  --cc-surface-subtle: #e8f1f0;
+  --cc-surface-elevated: #edf4f5;
+  --cc-border: #d5e2e1;
+  --cc-border-strong: #a9c2bf;
+
+  --cc-ink: #17333b;
+  --cc-ink-secondary: #475d64;
+  --cc-ink-muted: #546a70;
+
+  --cc-brand: #126b73;
+  --cc-brand-hover: #0e5860;
+  --cc-brand-strong: #0b4349;
+  --cc-brand-soft: #dcf0e7;
+  --cc-on-brand: #ffffff;
+
+  --cc-teal: #244e70;
+  --cc-teal-hover: #1b3b56;
+  --cc-teal-soft: #e3eef6;
+  --cc-on-teal: #ffffff;
+
+  --cc-accent: #e17c5b;
+  --cc-accent-soft: #fcebe5;
+  --cc-accent-text: #9b3f22;
+  --cc-on-accent: #1e130f;
+
+  --cc-success: #1e6b4b;
+  --cc-success-soft: #dcf0e7;
+  --cc-warning: #8a5800;
+  --cc-warning-soft: #fef3d6;
+
+  --cc-emergency: #b4232c;
+  --cc-emergency-hover: #921b22;
+  --cc-emergency-soft: #fde8ea;
+  --cc-on-emergency: #ffffff;
+
+  --cc-focus: #1d70b8;
+  --cc-shadow-sm: 0 1px 2px 0 rgba(23, 51, 59, 0.05);
+  --cc-shadow-md: 0 10px 28px -10px rgba(23, 51, 59, 0.14);
+}
+
+/* Preset 2: Clinical Blue (Light) */
+:root[data-palette='clinical-blue'] {
+  --cc-canvas: #f2f6fa;
+  --cc-surface: #ffffff;
+  --cc-surface-subtle: #e6eef6;
+  --cc-surface-elevated: #edf3f9;
+  --cc-border: #d0dfee;
+  --cc-border-strong: #aac1d9;
+
+  --cc-ink: #142b42;
+  --cc-ink-secondary: #3e566e;
+  --cc-ink-muted: #526a82;
+
+  --cc-brand: #205b91;
+  --cc-brand-hover: #184773;
+  --cc-brand-strong: #113354;
+  --cc-brand-soft: #e1ecf7;
+  --cc-on-brand: #ffffff;
+
+  --cc-teal: #277e83;
+  --cc-teal-hover: #1d6266;
+  --cc-teal-soft: #dff1f2;
+  --cc-on-teal: #ffffff;
+
+  --cc-accent: #d59a2a;
+  --cc-accent-soft: #fbf3de;
+  --cc-accent-text: #855a09;
+  --cc-on-accent: #1c1504;
+
+  --cc-focus: #1d70b8;
+}
+
+/* Preset 3: Forest Wellness (Light) */
+:root[data-palette='forest-wellness'] {
+  --cc-canvas: #f2f7f3;
+  --cc-surface: #ffffff;
+  --cc-surface-subtle: #e6f1e9;
+  --cc-surface-elevated: #ecf5ee;
+  --cc-border: #cee0d4;
+  --cc-border-strong: #a7c4b1;
+
+  --cc-ink: #162e24;
+  --cc-ink-secondary: #40584d;
+  --cc-ink-muted: #526b5f;
+
+  --cc-brand: #28664f;
+  --cc-brand-hover: #1f513e;
+  --cc-brand-strong: #153b2d;
+  --cc-brand-soft: #ddf0e4;
+  --cc-on-brand: #ffffff;
+
+  --cc-teal: #277d83;
+  --cc-teal-hover: #1e6368;
+  --cc-teal-soft: #e0f2f3;
+  --cc-on-teal: #ffffff;
+
+  --cc-accent: #d98068;
+  --cc-accent-soft: #fcece7;
+  --cc-accent-text: #984028;
+  --cc-on-accent: #1e0f0a;
+
+  --cc-focus: #1d70b8;
+}
+
+/* Preset 4: Modern Health (Light) */
+:root[data-palette='modern-health'] {
+  --cc-canvas: #f4f5f9;
+  --cc-surface: #ffffff;
+  --cc-surface-subtle: #e9ecf4;
+  --cc-surface-elevated: #eff1f8;
+  --cc-border: #d4d8e6;
+  --cc-border-strong: #b1b9d1;
+
+  --cc-ink: #1a2438;
+  --cc-ink-secondary: #465068;
+  --cc-ink-muted: #58637a;
+
+  --cc-brand: #355e8c;
+  --cc-brand-hover: #294a6f;
+  --cc-brand-strong: #1d3652;
+  --cc-brand-soft: #e4ebf5;
+  --cc-on-brand: #ffffff;
+
+  --cc-teal: #5d5585;
+  --cc-teal-hover: #4b446e;
+  --cc-teal-soft: #eceaf6;
+  --cc-on-teal: #ffffff;
+
+  --cc-accent: #d18a4e;
+  --cc-accent-soft: #faeee3;
+  --cc-accent-text: #8c4e17;
+  --cc-on-accent: #1e1308;
+
+  --cc-focus: #1d70b8;
+}
+
+/* Dark Mode — Himalayan Care (Default Dark) */
+.dark {
+  --cc-canvas: #111c24;
+  --cc-surface: #1a2933;
+  --cc-surface-subtle: #223640;
+  --cc-surface-elevated: #253b46;
+  --cc-border: #2e4552;
+  --cc-border-strong: #446273;
+
+  --cc-ink: #f0f5f6;
+  --cc-ink-secondary: #b2c2c7;
+  --cc-ink-muted: #98acb3;
+
+  --cc-brand: #4ec4ba;
+  --cc-brand-hover: #6ed3ca;
+  --cc-brand-strong: #d8f5f2;
+  --cc-brand-soft: #163b3d;
+  --cc-on-brand: #072227;
+
+  --cc-teal: #7bb9e8;
+  --cc-teal-hover: #9acaee;
+  --cc-teal-soft: #193246;
+  --cc-on-teal: #081c2e;
+
+  --cc-accent: #e88d6f;
+  --cc-accent-soft: #3b241e;
+  --cc-accent-text: #f6b099;
+  --cc-on-accent: #1e0f0a;
+
+  --cc-success: #4ade80;
+  --cc-success-soft: #163626;
+  --cc-warning: #fbbf24;
+  --cc-warning-soft: #3a2c12;
+
+  --cc-emergency: #f87171;
+  --cc-emergency-hover: #fca5a5;
+  --cc-emergency-soft: #3d1c21;
+  --cc-on-emergency: #29090b;
+
+  --cc-focus: #58b6ec;
+  --cc-shadow-sm: 0 1px 2px 0 rgba(0, 0, 0, 0.35);
+  --cc-shadow-md: 0 14px 34px -12px rgba(0, 0, 0, 0.6);
+}
+
+/* Preset 2: Clinical Blue (Dark) */
+.dark[data-palette='clinical-blue'] {
+  --cc-canvas: #0f1824;
+  --cc-surface: #172334;
+  --cc-surface-subtle: #1f2f44;
+  --cc-surface-elevated: #24364e;
+  --cc-border: #2b3f59;
+  --cc-border-strong: #415b7d;
+
+  --cc-ink: #eff5fb;
+  --cc-ink-secondary: #b3c4d6;
+  --cc-ink-muted: #98acc2;
+
+  --cc-brand: #5da5e8;
+  --cc-brand-hover: #7cb8ee;
+  --cc-brand-strong: #dfeefc;
+  --cc-brand-soft: #1a324b;
+  --cc-on-brand: #071a2e;
+
+  --cc-teal: #45bfc5;
+  --cc-teal-hover: #64cfd4;
+  --cc-teal-soft: #15373b;
+  --cc-on-teal: #062022;
+
+  --cc-accent: #ebb54d;
+  --cc-accent-soft: #392c14;
+  --cc-accent-text: #f6ca74;
+  --cc-on-accent: #1e1605;
+
+  --cc-focus: #60a5fa;
+}
+
+/* Preset 3: Forest Wellness (Dark) */
+.dark[data-palette='forest-wellness'] {
+  --cc-canvas: #101b16;
+  --cc-surface: #182720;
+  --cc-surface-subtle: #20342b;
+  --cc-surface-elevated: #253d32;
+  --cc-border: #2d473b;
+  --cc-border-strong: #416354;
+
+  --cc-ink: #eff6f1;
+  --cc-ink-secondary: #b3c7bc;
+  --cc-ink-muted: #96ada1;
+
+  --cc-brand: #55b890;
+  --cc-brand-hover: #74c9a7;
+  --cc-brand-strong: #dcf4e9;
+  --cc-brand-soft: #18382a;
+  --cc-on-brand: #062116;
+
+  --cc-teal: #46bec4;
+  --cc-teal-hover: #66cfd4;
+  --cc-teal-soft: #153638;
+  --cc-on-teal: #062022;
+
+  --cc-accent: #eb9982;
+  --cc-accent-soft: #3b231d;
+  --cc-accent-text: #f7b4a1;
+  --cc-on-accent: #1e0f0a;
+
+  --cc-focus: #55b890;
+}
+
+/* Preset 4: Modern Health (Dark) */
+.dark[data-palette='modern-health'] {
+  --cc-canvas: #121622;
+  --cc-surface: #1a2030;
+  --cc-surface-subtle: #232b3f;
+  --cc-surface-elevated: #29324a;
+  --cc-border: #313b56;
+  --cc-border-strong: #48557a;
+
+  --cc-ink: #f1f3f9;
+  --cc-ink-secondary: #b8c0d4;
+  --cc-ink-muted: #9ba5bd;
+
+  --cc-brand: #6ca0da;
+  --cc-brand-hover: #89b4e3;
+  --cc-brand-strong: #e3eef9;
+  --cc-brand-soft: #1d2f47;
+  --cc-on-brand: #08182b;
+
+  --cc-teal: #a39bd2;
+  --cc-teal-hover: #b8b2df;
+  --cc-teal-soft: #282542;
+  --cc-on-teal: #121024;
+
+  --cc-accent: #e5a168;
+  --cc-accent-soft: #3a2919;
+  --cc-accent-text: #f4bc8c;
+  --cc-on-accent: #1f1307;
+
+  --cc-focus: #6ca0da;
+}
+
+@theme inline {
+  --font-display: "Outfit", "Plus Jakarta Sans", "Noto Sans Devanagari", system-ui, sans-serif;
+  --font-sans: "Public Sans", "Noto Sans Devanagari", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+
+  --color-canvas: var(--cc-canvas);
+  --color-surface: var(--cc-surface);
+  --color-surface-subtle: var(--cc-surface-subtle);
+  --color-surface-elevated: var(--cc-surface-elevated);
+  --color-border: var(--cc-border);
+  --color-border-strong: var(--cc-border-strong);
+
+  --color-ink: var(--cc-ink);
+  --color-ink-secondary: var(--cc-ink-secondary);
+  --color-ink-muted: var(--cc-ink-muted);
+
+  --color-brand: var(--cc-brand);
+  --color-brand-hover: var(--cc-brand-hover);
+  --color-brand-strong: var(--cc-brand-strong);
+  --color-brand-soft: var(--cc-brand-soft);
+  --color-on-brand: var(--cc-on-brand);
+
+  --color-teal: var(--cc-teal);
+  --color-teal-hover: var(--cc-teal-hover);
+  --color-teal-soft: var(--cc-teal-soft);
+  --color-on-teal: var(--cc-on-teal);
+
+  --color-accent: var(--cc-accent);
+  --color-accent-soft: var(--cc-accent-soft);
+  --color-accent-text: var(--cc-accent-text);
+  --color-on-accent: var(--cc-on-accent);
+
+  --color-emergency: var(--cc-emergency);
+  --color-emergency-hover: var(--cc-emergency-hover);
+  --color-emergency-soft: var(--cc-emergency-soft);
+  --color-on-emergency: var(--cc-on-emergency);
+
+  --color-success: var(--cc-success);
+  --color-success-soft: var(--cc-success-soft);
+  --color-warning: var(--cc-warning);
+  --color-warning-soft: var(--cc-warning-soft);
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    background-color: var(--cc-canvas);
+    color: var(--cc-ink);
+    scroll-behavior: smooth;
+    overflow-x: clip;
+  }
+
+  /* Easy Mode — Low Digital Literacy scaling */
+  html.easy-mode {
+    font-size: 118.75%;
+  }
+
+  html.easy-mode button,
+  html.easy-mode a[role='button'],
+  html.easy-mode input,
+  html.easy-mode select,
+  html.easy-mode textarea {
+    min-height: 52px;
+  }
+
+  body {
+    min-height: 100svh;
+    overflow-x: clip;
+    text-rendering: optimizeLegibility;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4,
+  h5,
+  h6 {
+    font-family: var(--font-display);
+    text-wrap: balance;
+  }
+
+  .dark body {
+    letter-spacing: 0.008em;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--cc-focus);
+    outline-offset: 2px;
+    border-radius: 6px;
+  }
+
+  .safe-top {
+    padding-top: env(safe-area-inset-top, 0px);
+  }
+  .safe-bottom {
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.cc-transition {
+  transition-property: color, background-color, border-color, opacity, transform;
+  transition-duration: 180ms;
+  transition-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

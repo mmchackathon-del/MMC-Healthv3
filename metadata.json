@@ -1,0 +1,6 @@
+{
+  "name": "SwasthyaSetu",
+  "description": "SwasthyaSetu (स्वास्थ्य सेतु) is a Nepal-first, globally extensible healthcare platform connecting patients, doctors, hospitals, and healthcare services.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
