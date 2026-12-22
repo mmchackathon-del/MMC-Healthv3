@@ -20,6 +20,11 @@ import {
 import { useApp } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { fetchDataSources, fetchHealthcareFacilities } from '../lib/hospitalService';
+import {
+  NEPAL_CITY_PRESETS,
+  searchManualLocation,
+  type ManualLocationCandidate,
+} from '../lib/locationSearchService';
 import { fetchNearbyOsmHealthcare } from '../lib/overpassService';
 import type {
   FacilityDataSourceRecord,
@@ -106,12 +111,21 @@ export function HospitalsPage() {
   const [osmCategory, setOsmCategory] = useState<'' | OsmHealthcareCategory>('');
   const [page, setPage] = useState(1);
 
-  // Ephemeral browser geolocation (never saved to DB or localStorage)
+  // Ephemeral browser geolocation or manual search center (never saved to DB or localStorage)
   const [locationModalOpen, setLocationModalOpen] = useState(false);
   const [locatingLocation, setLocatingLocation] = useState(false);
   const [userLocation, setUserLocation] = useState<GeoCoordinates | null>(null);
+  const [locationMode, setLocationMode] = useState<'gps' | 'manual' | null>(null);
+  const [manualCenterLabel, setManualCenterLabel] = useState('');
+  const [manualQuery, setManualQuery] = useState('');
+  const [manualSearching, setManualSearching] = useState(false);
+  const [manualCandidates, setManualCandidates] = useState<ManualLocationCandidate[]>([]);
+  const [manualSearchError, setManualSearchError] = useState('');
   const [locationError, setLocationError] = useState('');
   const [selectedMapId, setSelectedMapId] = useState('');
+  const [expandDirectoryAllNepal, setExpandDirectoryAllNepal] = useState(false);
+  const manualInputRef = useRef<HTMLInputElement | null>(null);
+  const mapSectionRef = useRef<HTMLDivElement | null>(null);
 
   // Live OpenStreetMap Overpass nearby discovery (ephemeral session state)
   const [nearbyRadiusKm, setNearbyRadiusKm] = useState<number>(DEFAULT_OSM_NEARBY_RADIUS_KM);
@@ -203,6 +217,12 @@ export function HospitalsPage() {
     return getUniqueFacetOptions(inCountry);
   }, [withDistances, countryCode]);
 
+  const effectiveMaxDistanceKm = useMemo(() => {
+    if (!userLocation) return null;
+    if (expandDirectoryAllNepal) return null;
+    return maxDistanceKm ?? nearbyRadiusKm;
+  }, [userLocation, expandDirectoryAllNepal, maxDistanceKm, nearbyRadiusKm]);
+
   const filteredSupabase = useMemo(() => {
     if (sourceFilter === 'osm') return [];
     const filtered = filterFacilities(withDistances, {
@@ -216,7 +236,7 @@ export function HospitalsPage() {
       specialization,
       emergencyVerifiedOnly,
       verifiedOnly,
-      maxDistanceKm: userLocation ? maxDistanceKm : null,
+      maxDistanceKm: effectiveMaxDistanceKm,
     });
     return sortFacilities(filtered, effectiveSortBy);
   }, [
@@ -233,8 +253,7 @@ export function HospitalsPage() {
     specialization,
     emergencyVerifiedOnly,
     verifiedOnly,
-    userLocation,
-    maxDistanceKm,
+    effectiveMaxDistanceKm,
     effectiveSortBy,
   ]);
 
@@ -349,7 +368,12 @@ export function HospitalsPage() {
   const handleClearLocation = () => {
     overpassReqSeqRef.current += 1;
     setUserLocation(null);
+    setLocationMode(null);
+    setManualCenterLabel('');
+    setManualCandidates([]);
+    setManualSearchError('');
     setMaxDistanceKm(null);
+    setExpandDirectoryAllNepal(false);
     setLocationError('');
     setOsmLoading(false);
     setOsmRawItems([]);
@@ -360,6 +384,25 @@ export function HospitalsPage() {
     setOsmCategory('');
     if (sortBy === 'distance') setSortBy('name_asc');
     setPage(1);
+  };
+
+  const activateLocationCenter = (
+    coords: GeoCoordinates,
+    mode: 'gps' | 'manual',
+    label = ''
+  ) => {
+    setUserLocation(coords);
+    setLocationMode(mode);
+    setManualCenterLabel(label);
+    setManualCandidates([]);
+    setManualSearchError('');
+    setLocationError('');
+    setExpandDirectoryAllNepal(false);
+    setMaxDistanceKm(nearbyRadiusKm);
+    setSortBy('distance');
+    setViewMode('map');
+    setPage(1);
+    void runOverpassDiscovery(coords, nearbyRadiusKm, false);
   };
 
   const handleRequestLocation = () => {
@@ -376,22 +419,55 @@ export function HospitalsPage() {
           lat: pos.coords.latitude,
           lng: pos.coords.longitude,
         };
-        setUserLocation(coords);
-        setSortBy('distance');
-        setPage(1);
         setLocatingLocation(false);
-        void runOverpassDiscovery(coords, nearbyRadiusKm, false);
+        activateLocationCenter(coords, 'gps');
       },
       () => {
         setLocatingLocation(false);
         setLocationError(p3.directory.locationDeniedError);
+        globalThis.setTimeout(() => manualInputRef.current?.focus(), 60);
       },
       { enableHighAccuracy: false, timeout: 10000, maximumAge: 60000 }
     );
   };
 
+  const handleManualLocationSubmit = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    setManualSearchError('');
+    setManualCandidates([]);
+    if (!manualQuery.trim()) {
+      setManualSearchError('Enter a city, district, or area name.');
+      return;
+    }
+    setManualSearching(true);
+    const res = await searchManualLocation(manualQuery, { countryCode });
+    setManualSearching(false);
+    if (!res.ok || res.candidates.length === 0) {
+      setManualSearchError(res.error ?? 'Location not found.');
+      return;
+    }
+    if (res.candidates.length === 1) {
+      const picked = res.candidates[0];
+      setManualQuery(picked.label);
+      activateLocationCenter(picked.coords, 'manual', `${picked.label}${picked.sublabel ? `, ${picked.sublabel}` : ''}`);
+      return;
+    }
+    setManualCandidates(res.candidates);
+  };
+
+  const handleSelectManualCandidate = (candidate: ManualLocationCandidate) => {
+    setManualQuery(candidate.label);
+    activateLocationCenter(
+      candidate.coords,
+      'manual',
+      `${candidate.label}${candidate.sublabel ? `, ${candidate.sublabel}` : ''}`
+    );
+  };
+
   const handleRadiusChange = (nextKm: number) => {
     setNearbyRadiusKm(nextKm);
+    setExpandDirectoryAllNepal(false);
+    setMaxDistanceKm(nextKm);
     setPage(1);
     if (userLocation) {
       void runOverpassDiscovery(userLocation, nextKm, false);
@@ -409,6 +485,9 @@ export function HospitalsPage() {
   const focusItemOnMap = (id: string) => {
     setSelectedMapId(id);
     setViewMode('map');
+    globalThis.setTimeout(() => {
+      mapSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 80);
   };
 
   return (
@@ -517,7 +596,11 @@ export function HospitalsPage() {
             <div className="flex items-start gap-2.5">
               <LocateFixed className="mt-0.5 h-4 w-4 shrink-0 text-teal" aria-hidden="true" />
               <div>
-                <p className="font-medium text-ink">{p3.directory.locationActiveLabel}</p>
+                <p className="font-medium text-ink">
+                  {locationMode === 'manual' && manualCenterLabel
+                    ? `${p3.directory.manualLocationActiveLabel} ${manualCenterLabel}`
+                    : p3.directory.locationActiveLabel}
+                </p>
                 <p className="mt-0.5 text-xs text-ink-secondary tabular-nums">
                   {p3.directory.coordsReadoutPrefix} {userLocation.lat.toFixed(4)}, {userLocation.lng.toFixed(4)}
                   {' · '}
@@ -530,21 +613,24 @@ export function HospitalsPage() {
             </div>
 
             <div className="flex shrink-0 flex-wrap items-center gap-2">
-              <label htmlFor="nearby-radius-banner" className="text-xs font-medium text-ink-secondary">
-                {p3.directory.radiusLabel}:
-              </label>
-              <select
-                id="nearby-radius-banner"
-                value={nearbyRadiusKm}
-                onChange={(e) => handleRadiusChange(Number(e.target.value))}
-                className="min-h-9 rounded-lg border border-border-strong bg-canvas px-2.5 text-xs font-medium text-ink"
-              >
+              <span className="text-xs font-medium text-ink-secondary">{p3.directory.radiusLabel}:</span>
+              <div className="inline-flex rounded-lg border border-border-strong bg-canvas p-0.5" role="group" aria-label={p3.directory.radiusLabel}>
                 {OSM_NEARBY_RADIUS_OPTIONS_KM.map((km) => (
-                  <option key={km} value={km}>
+                  <button
+                    key={km}
+                    type="button"
+                    aria-pressed={nearbyRadiusKm === km}
+                    onClick={() => handleRadiusChange(km)}
+                    className={`min-h-8 rounded-md px-2.5 text-xs font-semibold cursor-pointer cc-transition ${
+                      nearbyRadiusKm === km
+                        ? 'bg-brand text-on-brand'
+                        : 'text-ink-secondary hover:text-ink'
+                    }`}
+                  >
                     {language === 'ne' ? `${km} कि.मि.` : `${km} km`}
-                  </option>
+                  </button>
                 ))}
-              </select>
+              </div>
 
               <Button
                 type="button"
@@ -649,8 +735,88 @@ export function HospitalsPage() {
         </div>
       ) : null}
 
+      {/* Manual Location Search Bar (works without GPS permission or API keys) */}
+      <section
+        aria-label={p3.directory.manualLocationLabel}
+        className="mt-5 rounded-xl border border-border bg-surface p-4 sm:p-5"
+      >
+        <form onSubmit={handleManualLocationSubmit} className="flex flex-col gap-3 sm:flex-row sm:items-end">
+          <div className="flex-1">
+            <label htmlFor="manual-location-input" className="block text-xs font-semibold text-ink-secondary">
+              {p3.directory.manualLocationLabel}
+            </label>
+            <div className="relative mt-1.5">
+              <MapPin className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-muted" aria-hidden="true" />
+              <input
+                ref={manualInputRef}
+                id="manual-location-input"
+                type="text"
+                value={manualQuery}
+                onChange={(e) => setManualQuery(e.target.value)}
+                placeholder={p3.directory.manualLocationPlaceholder}
+                className="min-h-11 w-full rounded-lg border border-border-strong bg-canvas pl-10 pr-3 text-sm text-ink"
+              />
+            </div>
+          </div>
+          <Button
+            type="submit"
+            variant="outline"
+            size="md"
+            disabled={manualSearching || locatingLocation}
+          >
+            {manualSearching ? (
+              <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+            ) : (
+              <Search className="h-4 w-4" aria-hidden="true" />
+            )}
+            <span>{p3.directory.manualLocationButton}</span>
+          </Button>
+        </form>
+
+        <div className="mt-3 flex flex-wrap items-center gap-1.5 text-xs">
+          <span className="font-medium text-ink-muted mr-1">{p3.directory.manualLocationQuickCities}</span>
+          {NEPAL_CITY_PRESETS.slice(0, 7).map((city) => (
+            <button
+              key={city.id}
+              type="button"
+              onClick={() => handleSelectManualCandidate(city)}
+              className={`rounded-md border px-2.5 py-1 text-xs font-medium cursor-pointer cc-transition ${
+                locationMode === 'manual' && manualCenterLabel.startsWith(city.label)
+                  ? 'border-brand bg-brand-soft text-brand-strong'
+                  : 'border-border bg-canvas text-ink-secondary hover:bg-surface-subtle hover:text-ink'
+              }`}
+            >
+              {city.label.split(' (')[0]}
+            </button>
+          ))}
+        </div>
+
+        {manualCandidates.length > 1 ? (
+          <div className="mt-3 flex flex-wrap gap-2 border-t border-border pt-3">
+            {manualCandidates.map((cand) => (
+              <button
+                key={cand.id}
+                type="button"
+                onClick={() => handleSelectManualCandidate(cand)}
+                className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-border-strong bg-canvas px-3 py-1.5 text-xs font-medium text-ink hover:bg-surface-subtle cursor-pointer"
+              >
+                <MapPin className="h-3.5 w-3.5 text-brand" aria-hidden="true" />
+                <span>{cand.label}</span>
+                {cand.sublabel ? <span className="text-ink-muted">· {cand.sublabel}</span> : null}
+              </button>
+            ))}
+          </div>
+        ) : null}
+
+        {manualSearchError ? (
+          <p role="alert" className="mt-2.5 text-xs font-medium text-warning">
+            {manualSearchError}
+          </p>
+        ) : null}
+      </section>
+
       {/* Filter & Search Bar */}
-      <section aria-label={p3.directory.searchLabel} className="mt-6 rounded-xl border border-border bg-surface p-5">
+      <section aria-label={p3.directory.searchLabel} className="mt-4 rounded-xl border border-border bg-surface p-5">
         <div className="grid grid-cols-1 gap-4 md:grid-cols-12">
           <div className="md:col-span-5">
             <label htmlFor="hospital-search" className="block text-xs font-semibold text-ink-secondary">
@@ -802,10 +968,16 @@ export function HospitalsPage() {
               </label>
               <select
                 id="filter-dir-radius"
-                value={maxDistanceKm ?? ''}
+                value={expandDirectoryAllNepal ? '' : (maxDistanceKm ?? nearbyRadiusKm)}
                 onChange={(e) => {
                   const raw = e.target.value;
-                  setMaxDistanceKm(raw ? Number(raw) : null);
+                  if (!raw) {
+                    setExpandDirectoryAllNepal(true);
+                    setMaxDistanceKm(null);
+                  } else {
+                    setExpandDirectoryAllNepal(false);
+                    setMaxDistanceKm(Number(raw));
+                  }
                   setPage(1);
                 }}
                 className="mt-1 min-h-10 w-full rounded-lg border border-border bg-canvas px-2.5 text-sm text-ink"
@@ -888,7 +1060,7 @@ export function HospitalsPage() {
       <p className="mt-4 text-xs text-ink-muted">{p3.directory.openHoursDisclaimer}</p>
 
       {/* Main content area */}
-      <div className="mt-6">
+      <div ref={mapSectionRef} className="mt-6">
         {countryCode !== 'NP' ? (
           <div className="rounded-xl border border-border bg-surface p-8 text-center">
             <Building2 className="mx-auto h-8 w-8 text-ink-muted" aria-hidden="true" />
@@ -897,20 +1069,224 @@ export function HospitalsPage() {
               {p3.directory.countryNotConfiguredBody}
             </p>
           </div>
+        ) : viewMode === 'map' ? (
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 lg:items-start">
+            <div className="lg:col-span-7">
+              <MapErrorBoundary title={p3.directory.mapFallbackTitle} body={p3.directory.mapFallbackBody}>
+                <Suspense fallback={<LoadingState label="Loading interactive map..." />}>
+                  <HospitalMap
+                    facilities={filteredSupabase}
+                    osmFacilities={filteredOsm}
+                    userLocation={userLocation}
+                    radiusKm={userLocation ? nearbyRadiusKm : undefined}
+                    locationLabel={locationMode === 'manual' && manualCenterLabel ? manualCenterLabel : undefined}
+                    selectedId={selectedMapId}
+                    onSelectFacility={setSelectedMapId}
+                  />
+                </Suspense>
+              </MapErrorBoundary>
+            </div>
+
+            <div className="lg:col-span-5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-surface px-4 py-3">
+                <p className="text-sm font-semibold text-ink tabular-nums">
+                  {combinedItems.length} {p3.directory.resultsCount}
+                </p>
+                {userLocation && !expandDirectoryAllNepal && facilities.length > 0 && filteredSupabase.length === 0 ? (
+                  <button
+                    type="button"
+                    onClick={() => setExpandDirectoryAllNepal(true)}
+                    className="text-xs font-medium text-brand hover:underline cursor-pointer"
+                  >
+                    {p3.directory.expandDirectoryLink}
+                  </button>
+                ) : null}
+              </div>
+
+              {(loading || osmLoading) && combinedItems.length === 0 ? (
+                <LoadingState label={osmLoading ? p3.directory.osmLoadingLabel : 'Loading healthcare facilities...'} />
+              ) : combinedItems.length === 0 ? (
+                <div className="rounded-xl border border-border bg-surface p-6 text-center">
+                  {osmError ? (
+                    <>
+                      <AlertTriangle className="mx-auto h-7 w-7 text-warning" aria-hidden="true" />
+                      <h2 className="mt-3 font-display text-base font-bold text-ink">
+                        {p3.directory.osmDiscoveryTitle}
+                      </h2>
+                      <p className="mt-1.5 text-xs leading-relaxed text-ink-muted">{osmError}</p>
+                      {userLocation ? (
+                        <div className="mt-4 flex justify-center">
+                          <Button type="button" variant="outline" size="sm" onClick={handleSearchAgain}>
+                            <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>{p3.directory.osmRetryButton}</span>
+                          </Button>
+                        </div>
+                      ) : null}
+                    </>
+                  ) : (
+                    <>
+                      <Building2 className="mx-auto h-7 w-7 text-brand" aria-hidden="true" />
+                      <h2 className="mt-3 font-display text-base font-bold text-ink">{p3.directory.emptyTitle}</h2>
+                      <p className="mt-1.5 text-xs leading-relaxed text-ink-muted">
+                        {hasActiveFilters || userLocation ? p3.directory.emptyFilteredBody : p3.directory.emptyBody}
+                      </p>
+                    </>
+                  )}
+                </div>
+              ) : (
+                <div className="max-h-[560px] space-y-3 overflow-y-auto pr-1" aria-label={p3.directory.resultsCount}>
+                  {combinedItems.slice(0, 60).map((item) => {
+                    if (item.kind === 'osm') {
+                      const osm = item.osm;
+                      const telHref = sanitizePhoneHref(osm.phone);
+                      const directionsUrl = buildDirectionsUrl({
+                        latitude: osm.latitude,
+                        longitude: osm.longitude,
+                        name: osm.displayName,
+                        address: osm.address,
+                        origin: userLocation,
+                      });
+                      const typeLabel = language === 'ne' ? osm.facilityTypeLabelNe : osm.facilityTypeLabel;
+                      const isSelected = selectedMapId === osm.id;
+
+                      return (
+                        <article
+                          key={osm.id}
+                          className={`rounded-xl border p-4 transition ${
+                            isSelected ? 'border-brand bg-brand-soft/35' : 'border-teal/35 bg-surface'
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                            <span className="font-semibold text-teal">{typeLabel}</span>
+                            <span className="rounded bg-teal-soft px-2 py-0.5 font-medium text-teal">
+                              {p3.directory.osmUnverifiedTag}
+                            </span>
+                          </div>
+                          <h3 className="mt-1.5 font-display text-base font-bold text-ink">{osm.displayName}</h3>
+                          {osm.address ? (
+                            <p className="mt-1 text-xs text-ink-muted">{osm.address}</p>
+                          ) : null}
+                          <p className="mt-1 text-xs font-semibold text-teal tabular-nums">
+                            ~ {formatDistanceKm(osm.distanceKm)} {p3.directory.distanceAwaySuffix}
+                          </p>
+                          <div className="mt-3 flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setSelectedMapId(osm.id)}
+                              className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-border-strong bg-canvas px-2.5 text-xs font-medium text-ink hover:bg-surface-subtle cursor-pointer"
+                            >
+                              <MapPin className="h-3.5 w-3.5 text-brand" aria-hidden="true" />
+                              <span>{p3.directory.osmFocusOnMap}</span>
+                            </button>
+                            <a
+                              href={directionsUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex min-h-9 items-center gap-1 rounded-lg bg-brand px-2.5 text-xs font-medium text-on-brand hover:bg-brand-hover"
+                            >
+                              <span>{p3.directory.directions}</span>
+                              <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                            </a>
+                            {telHref ? (
+                              <a
+                                href={telHref}
+                                className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-border-strong bg-canvas px-2.5 text-xs font-medium text-success hover:bg-surface-subtle"
+                              >
+                                <PhoneCall className="h-3 w-3" aria-hidden="true" />
+                                <span>{p3.directory.callFacility}</span>
+                              </a>
+                            ) : null}
+                          </div>
+                        </article>
+                      );
+                    }
+
+                    const facility = item.facility;
+                    const badge = getVerificationLabel(facility.verification_status, p3);
+                    const telHref = sanitizePhoneHref(facility.phone);
+                    const hasCoords = isValidCoordinate(facility.latitude, facility.longitude);
+                    const directionsUrl = buildDirectionsUrl({
+                      latitude: facility.latitude,
+                      longitude: facility.longitude,
+                      name: facility.name,
+                      address: facility.address,
+                      municipality: facility.municipality,
+                      countryCode: facility.country_code,
+                      origin: userLocation,
+                    });
+                    const isSelected = selectedMapId === facility.id;
+
+                    return (
+                      <article
+                        key={facility.id}
+                        className={`rounded-xl border p-4 transition ${
+                          isSelected ? 'border-brand bg-brand-soft/35' : 'border-border bg-surface'
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                          <span className="font-semibold text-brand">{facility.facility_type}</span>
+                          <span className={`inline-flex items-center gap-1 font-medium ${badge.tone}`}>
+                            {facility.verification_status === 'verified' ? (
+                              <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
+                            ) : null}
+                            <span>{p3.directory.sourceDirectoryBadge} · {badge.text}</span>
+                          </span>
+                        </div>
+                        <h3 className="mt-1.5 font-display text-base font-bold text-ink">
+                          <AppLink to={`/hospitals/${facility.slug}`} className="hover:text-brand hover:underline">
+                            {facility.name}
+                          </AppLink>
+                        </h3>
+                        <p className="mt-1 text-xs text-ink-muted">
+                          {[facility.address, facility.municipality, facility.district].filter(Boolean).join(', ')}
+                        </p>
+                        {typeof facility.distanceKm === 'number' ? (
+                          <p className="mt-1 text-xs font-semibold text-teal tabular-nums">
+                            ~ {formatDistanceKm(facility.distanceKm)} {p3.directory.distanceAwaySuffix}
+                          </p>
+                        ) : null}
+                        <div className="mt-3 flex flex-wrap items-center gap-2">
+                          {hasCoords ? (
+                            <button
+                              type="button"
+                              onClick={() => setSelectedMapId(facility.id)}
+                              className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-border-strong bg-canvas px-2.5 text-xs font-medium text-ink hover:bg-surface-subtle cursor-pointer"
+                            >
+                              <MapPin className="h-3.5 w-3.5 text-brand" aria-hidden="true" />
+                              <span>{p3.directory.osmFocusOnMap}</span>
+                            </button>
+                          ) : null}
+                          <a
+                            href={directionsUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex min-h-9 items-center gap-1 rounded-lg bg-brand px-2.5 text-xs font-medium text-on-brand hover:bg-brand-hover"
+                          >
+                            <span>{p3.directory.directions}</span>
+                            <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                          </a>
+                          <AppLink to={`/hospitals/${facility.slug}`} variant="outline" size="sm">
+                            {p3.directory.viewDetails}
+                          </AppLink>
+                          {telHref ? (
+                            <a
+                              href={telHref}
+                              className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-border-strong bg-canvas px-2.5 text-xs font-medium text-success hover:bg-surface-subtle"
+                            >
+                              <PhoneCall className="h-3 w-3" aria-hidden="true" />
+                              <span>{p3.directory.callFacility}</span>
+                            </a>
+                          ) : null}
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
         ) : loading ? (
           <LoadingState label="Loading healthcare facilities..." />
-        ) : viewMode === 'map' ? (
-          <MapErrorBoundary title={p3.directory.mapFallbackTitle} body={p3.directory.mapFallbackBody}>
-            <Suspense fallback={<LoadingState label="Loading interactive map..." />}>
-              <HospitalMap
-                facilities={filteredSupabase}
-                osmFacilities={filteredOsm}
-                userLocation={userLocation}
-                selectedId={selectedMapId}
-                onSelectFacility={setSelectedMapId}
-              />
-            </Suspense>
-          </MapErrorBoundary>
         ) : combinedItems.length === 0 ? (
           <div className="rounded-xl border border-border bg-surface p-8 text-center sm:p-10">
             <span className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl bg-brand-soft text-brand">
@@ -921,6 +1297,11 @@ export function HospitalsPage() {
               {hasActiveFilters || userLocation ? p3.directory.emptyFilteredBody : p3.directory.emptyBody}
             </p>
             <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+              {userLocation && !expandDirectoryAllNepal && facilities.length > 0 && filteredSupabase.length === 0 ? (
+                <Button type="button" variant="primary" size="md" onClick={() => setExpandDirectoryAllNepal(true)}>
+                  {p3.directory.expandDirectoryLink}
+                </Button>
+              ) : null}
               {hasActiveFilters ? (
                 <Button type="button" variant="outline" size="md" onClick={resetFilters}>
                   {p3.directory.clearFilters}
@@ -967,7 +1348,7 @@ export function HospitalsPage() {
                         <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                           <span className="font-semibold text-teal">{typeLabel}</span>
                           <span className="inline-flex items-center gap-1 rounded bg-teal-soft px-2 py-0.5 font-medium text-teal">
-                            {p3.directory.sourceOsmBadge}
+                            {p3.directory.sourceOsmBadge} · {p3.directory.osmUnverifiedTag}
                           </span>
                         </div>
 
@@ -1216,7 +1597,15 @@ export function HospitalsPage() {
       >
         <p className="text-sm leading-relaxed text-ink-secondary">{p3.directory.locationExplainBody}</p>
         <div className="mt-6 flex flex-wrap justify-end gap-3">
-          <Button type="button" variant="outline" size="md" onClick={() => setLocationModalOpen(false)}>
+          <Button
+            type="button"
+            variant="outline"
+            size="md"
+            onClick={() => {
+              setLocationModalOpen(false);
+              globalThis.setTimeout(() => manualInputRef.current?.focus(), 60);
+            }}
+          >
             {p3.directory.locationCancelButton}
           </Button>
           <Button type="button" variant="primary" size="md" onClick={handleRequestLocation}>

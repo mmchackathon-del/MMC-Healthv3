@@ -41,6 +41,8 @@ export interface HospitalMapProps {
   facilities: readonly HealthcareFacilityWithDetails[];
   osmFacilities?: readonly OsmDiscoveredFacility[];
   userLocation?: GeoCoordinates | null;
+  radiusKm?: number;
+  locationLabel?: string;
   heightClass?: string;
   defaultZoom?: number;
   selectedId?: string;
@@ -154,10 +156,14 @@ function buildPopupElement(
   const sourceBadge = document.createElement('span');
   sourceBadge.className =
     item.kind === 'supabase'
-      ? 'inline-block rounded bg-sky-100 px-1.5 py-0.5 text-sky-900'
+      ? item.isVerified
+        ? 'inline-block rounded bg-sky-100 px-1.5 py-0.5 text-sky-900'
+        : 'inline-block rounded bg-slate-100 px-1.5 py-0.5 text-slate-800'
       : 'inline-block rounded bg-emerald-100 px-1.5 py-0.5 text-emerald-900';
   sourceBadge.textContent =
-    item.kind === 'supabase' ? labels.sourceDirectoryBadge : labels.sourceOsmBadge;
+    item.kind === 'supabase'
+      ? `${labels.sourceDirectoryBadge}${item.isVerified ? ' · Verified' : ''}`
+      : `${labels.sourceOsmBadge} · Unverified`;
   topRow.appendChild(sourceBadge);
 
   const typeSpan = document.createElement('span');
@@ -244,7 +250,9 @@ export function HospitalMap({
   facilities,
   osmFacilities = [],
   userLocation = null,
-  heightClass = 'h-[460px]',
+  radiusKm,
+  locationLabel,
+  heightClass = 'h-[340px] sm:h-[440px]',
   defaultZoom,
   selectedId: controlledSelectedId,
   onSelectFacility,
@@ -488,14 +496,26 @@ export function HospitalMap({
 
     if (userLocation && isValidCoordinate(userLocation.lat, userLocation.lng)) {
       const userGroup = L.layerGroup();
+      if (typeof radiusKm === 'number' && Number.isFinite(radiusKm) && radiusKm > 0) {
+        L.circle([userLocation.lat, userLocation.lng], {
+          radius: radiusKm * 1000,
+          color: '#0f766e',
+          weight: 1.5,
+          opacity: 0.55,
+          dashArray: '6 6',
+          fillColor: '#0f766e',
+          fillOpacity: 0.05,
+          interactive: false,
+        }).addTo(userGroup);
+      }
       const userMarker = L.marker([userLocation.lat, userLocation.lng], {
         icon: createUserLocationIcon(),
-        title: p3.directory.locationActiveLabel,
+        title: locationLabel || p3.directory.locationActiveLabel,
         zIndexOffset: 900,
       });
       const userPopupEl = document.createElement('div');
       userPopupEl.className = 'text-xs font-semibold text-teal-800';
-      userPopupEl.textContent = p3.directory.locationActiveLabel;
+      userPopupEl.textContent = locationLabel || p3.directory.locationActiveLabel;
       userMarker.bindPopup(userPopupEl);
       userMarker.addTo(userGroup);
       userGroup.addTo(map);
@@ -579,31 +599,14 @@ export function HospitalMap({
 
     containerGroup.addTo(map);
     markerLayerRef.current = containerGroup;
-  }, [unifiedMarkers, userLocation, selectedId, p3]);
+  }, [unifiedMarkers, userLocation, radiusKm, locationLabel, selectedId, p3]);
 
-  // 4. Open popup and zoom/pan smoothly when selectedId changes externally (e.g. clicking list card or pin strip)
-  useEffect(() => {
-    const map = mapRef.current;
-    if (!map || !selectedId) return;
-    const marker = markersByIdRef.current.get(selectedId);
-    if (!marker) return;
-
-    const group = markerLayerRef.current;
-    if (group && 'zoomToShowLayer' in group && typeof group.zoomToShowLayer === 'function') {
-      group.zoomToShowLayer(marker, () => {
-        marker.openPopup();
-      });
-    } else {
-      marker.openPopup();
-    }
-  }, [selectedId]);
-
-  // 5. Adjust viewport once when user location first arrives or facility set changes significantly (never locking pan/zoom)
+  // 4. Adjust viewport when user location, radius, or facility set changes significantly (before opening selected popup)
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
 
-    const viewportKey = `${userLocation ? `${userLocation.lat.toFixed(3)},${userLocation.lng.toFixed(3)}` : 'none'}::${unifiedMarkers.length}`;
+    const viewportKey = `${userLocation ? `${userLocation.lat.toFixed(3)},${userLocation.lng.toFixed(3)}:${radiusKm ?? 'all'}` : 'none'}::${unifiedMarkers.length}`;
     if (viewportKey === lastViewportKeyRef.current) return;
     lastViewportKeyRef.current = viewportKey;
 
@@ -612,7 +615,7 @@ export function HospitalMap({
       window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 
     if (userLocation && isValidCoordinate(userLocation.lat, userLocation.lng)) {
-      const nearestMarkers = unifiedMarkers.slice(0, 10);
+      const nearestMarkers = unifiedMarkers.slice(0, 12);
       if (nearestMarkers.length > 0) {
         const bounds = L.latLngBounds([[userLocation.lat, userLocation.lng]]);
         for (const m of nearestMarkers) {
@@ -641,7 +644,24 @@ export function HospitalMap({
         animate: !prefersReducedMotion,
       });
     }
-  }, [userLocation, unifiedMarkers, defaultZoom]);
+  }, [userLocation, radiusKm, unifiedMarkers, defaultZoom]);
+
+  // 5. Open popup and zoom/pan smoothly when selectedId changes externally (e.g. clicking list card or pin strip)
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !selectedId) return;
+    const marker = markersByIdRef.current.get(selectedId);
+    if (!marker) return;
+
+    const group = markerLayerRef.current;
+    if (group && 'zoomToShowLayer' in group && typeof group.zoomToShowLayer === 'function') {
+      group.zoomToShowLayer(marker, () => {
+        marker.openPopup();
+      });
+    } else {
+      marker.openPopup();
+    }
+  }, [selectedId]);
 
   const handleFitAll = () => {
     const map = mapRef.current;

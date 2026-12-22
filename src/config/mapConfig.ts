@@ -13,11 +13,13 @@ export interface MapProviderConfig {
   rasterAttribution: string;
   openFreeMapAttribution: string;
   overpassApiUrl: string;
+  nominatimSearchUrl: string;
 }
 
 export const DEFAULT_OPENFREEMAP_LIGHT_STYLE = 'https://tiles.openfreemap.org/styles/liberty';
 export const DEFAULT_OPENFREEMAP_DARK_STYLE = 'https://tiles.openfreemap.org/styles/dark';
 export const DEFAULT_OVERPASS_API_URL = 'https://overpass-api.de/api/interpreter';
+export const DEFAULT_NOMINATIM_SEARCH_URL = 'https://nominatim.openstreetmap.org/search';
 
 /**
  * Runtime-configurable map tile and Overpass API configuration.
@@ -36,6 +38,8 @@ export function getMapConfig(): MapProviderConfig {
     readViteEnv('VITE_MAP_STYLE_DARK_URL') || DEFAULT_OPENFREEMAP_DARK_STYLE;
 
   const overpassApiUrl = readViteEnv('VITE_OVERPASS_API_URL') || DEFAULT_OVERPASS_API_URL;
+  const nominatimSearchUrl =
+    readViteEnv('VITE_NOMINATIM_SEARCH_URL') || DEFAULT_NOMINATIM_SEARCH_URL;
 
   return {
     provider,
@@ -48,5 +52,6 @@ export function getMapConfig(): MapProviderConfig {
     openFreeMapAttribution:
       '<a href="https://openfreemap.org" target="_blank" rel="noopener noreferrer">OpenFreeMap</a> &copy; <a href="https://www.openmaptiles.org/" target="_blank" rel="noopener noreferrer">OpenMapTiles</a> Data from <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a>',
     overpassApiUrl,
+    nominatimSearchUrl,
   };
 }

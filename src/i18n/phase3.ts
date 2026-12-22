@@ -96,6 +96,14 @@ export interface Phase3Copy {
     osmDedupeNote: string;
     osmRetryButton: string;
     osmFocusOnMap: string;
+    osmUnverifiedTag: string;
+    manualLocationLabel: string;
+    manualLocationPlaceholder: string;
+    manualLocationButton: string;
+    manualLocationActiveLabel: string;
+    manualLocationQuickCities: string;
+    expandDirectoryLink: string;
+    mapListView: string;
     openHoursDisclaimer: string;
     previousPage: string;
     nextPage: string;
@@ -229,8 +237,8 @@ export const PHASE3_EN: Phase3Copy = {
     verifiedOnly: 'Independently verified only',
     clearFilters: 'Clear filters',
     listView: 'List View',
-    mapView: 'Map View',
-    useMyLocation: 'Find Nearby Hospitals',
+    mapView: 'Map & List',
+    useMyLocation: 'Find Hospitals Near Me',
     locatingLocation: 'Detecting location...',
     refreshLocation: 'Refresh location',
     clearLocation: 'Clear location',
@@ -304,6 +312,14 @@ export const PHASE3_EN: Phase3Copy = {
     osmDedupeNote: 'already matched in SwasthyaSetu Directory',
     osmRetryButton: 'Retry Live Search',
     osmFocusOnMap: 'Show on Map',
+    osmUnverifiedTag: 'Community-mapped · Unverified',
+    manualLocationLabel: 'Or search by city, district, or area',
+    manualLocationPlaceholder: 'e.g. Kathmandu, Pokhara, Biratnagar, Patan...',
+    manualLocationButton: 'Search Area',
+    manualLocationActiveLabel: 'Searching nearby healthcare around selected location (temporary, not saved):',
+    manualLocationQuickCities: 'Quick cities:',
+    expandDirectoryLink: 'Show all verified directory hospitals nationwide',
+    mapListView: 'Map & List',
     openHoursDisclaimer:
       'Opening hours and live emergency bed availability are not verified in real time. Call ahead or dial 102 for emergencies.',
     previousPage: 'Previous',
@@ -447,8 +463,8 @@ export const PHASE3_NE: Phase3Copy = {
     verifiedOnly: 'स्वतन्त्र रूपमा प्रमाणित मात्र',
     clearFilters: 'फिल्टर हटाउनुहोस्',
     listView: 'सूची दृश्य',
-    mapView: 'नक्सा दृश्य',
-    useMyLocation: 'नजिकका अस्पताल खोज्नुहोस्',
+    mapView: 'नक्सा र सूची',
+    useMyLocation: 'मेरो नजिकका अस्पताल खोज्नुहोस्',
     locatingLocation: 'स्थान पत्ता लगाउँदै...',
     refreshLocation: 'स्थान ताजा पार्नुहोस्',
     clearLocation: 'स्थान हटाउनुहोस्',
@@ -522,6 +538,14 @@ export const PHASE3_NE: Phase3Copy = {
     osmDedupeNote: 'स्वास्थ्य सेतु निर्देशिकामा पहिले नै मिलेको',
     osmRetryButton: 'प्रत्यक्ष खोज पुनः प्रयास',
     osmFocusOnMap: 'नक्सामा हेर्नुहोस्',
+    osmUnverifiedTag: 'समुदाय-नक्साङ्कित · अप्रमाणित',
+    manualLocationLabel: 'वा सहर, जिल्ला वा क्षेत्रअनुसार खोज्नुहोस्',
+    manualLocationPlaceholder: 'जस्तै: काठमाडौँ, पोखरा, विराटनगर, पाटन...',
+    manualLocationButton: 'क्षेत्र खोज्नुहोस्',
+    manualLocationActiveLabel: 'छानिएको स्थान वरिपरिका स्वास्थ्य संस्थाहरू (अस्थायी, सुरक्षित हुँदैन):',
+    manualLocationQuickCities: 'मुख्य सहरहरू:',
+    expandDirectoryLink: 'देशभरका सबै प्रमाणित निर्देशिका अस्पतालहरू हेर्नुहोस्',
+    mapListView: 'नक्सा र सूची',
     openHoursDisclaimer:
       'खुल्ने समय र तत्काल बेड उपलब्धता प्रत्यक्ष प्रमाणित हुँदैन। आकस्मिक अवस्थामा पहिले फोन गर्नुहोस् वा १०२ मा डायल गर्नुहोस्।',
     previousPage: 'अघिल्लो',
