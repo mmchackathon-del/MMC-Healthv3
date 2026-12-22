@@ -66,6 +66,10 @@ export interface Phase2Copy {
     googleUnavailableHint: string;
     oauthCompletingTitle: string;
     oauthCompletingBody: string;
+    oauthRestoringSession: string;
+    oauthCreatingProfile: string;
+    oauthLoadingDashboard: string;
+    oauthProfileFailedTitle: string;
     oauthErrorTitle: string;
     oauthBackToSignIn: string;
   };
@@ -322,6 +326,10 @@ export const PHASE2_EN: Phase2Copy = {
     googleUnavailableHint: 'Connect Supabase and enable the Google provider to use Google sign-in.',
     oauthCompletingTitle: 'Completing Google sign-in',
     oauthCompletingBody: 'Please wait while we verify your session and load your account role.',
+    oauthRestoringSession: 'Restoring your authenticated session...',
+    oauthCreatingProfile: 'Creating your patient profile...',
+    oauthLoadingDashboard: 'Loading your dashboard...',
+    oauthProfileFailedTitle: 'Profile setup could not be completed',
     oauthErrorTitle: 'Google sign-in could not be completed',
     oauthBackToSignIn: 'Back to Sign In',
   },
@@ -592,6 +600,10 @@ export const PHASE2_NE: Phase2Copy = {
     googleUnavailableHint: 'Google साइन-इन प्रयोग गर्न Supabase जोडेर Google प्रदायक सक्षम गर्नुहोस्।',
     oauthCompletingTitle: 'Google साइन-इन पूरा हुँदैछ',
     oauthCompletingBody: 'तपाईंको सत्र प्रमाणित गरी खाता भूमिका लोड हुँदैछ, कृपया पर्खनुहोस्।',
+    oauthRestoringSession: 'तपाईंको प्रमाणित सत्र पुनर्स्थापना हुँदैछ...',
+    oauthCreatingProfile: 'तपाईंको बिरामी प्रोफाइल तयार हुँदैछ...',
+    oauthLoadingDashboard: 'तपाईंको ड्यासबोर्ड लोड हुँदैछ...',
+    oauthProfileFailedTitle: 'प्रोफाइल सेटअप पूरा हुन सकेन',
     oauthErrorTitle: 'Google साइन-इन पूरा हुन सकेन',
     oauthBackToSignIn: 'साइन इनमा फर्कनुहोस्',
   },

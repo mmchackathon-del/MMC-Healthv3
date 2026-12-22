@@ -186,6 +186,32 @@ export function isSchemaMissingError(error: { code?: string | null; message?: st
   );
 }
 
+export function isMissingRpcError(error: { code?: string | null; message?: string | null } | null | undefined): boolean {
+  if (!error) return false;
+  const code = (error.code ?? '').toUpperCase();
+  const msg = (error.message ?? '').toLowerCase();
+  return (
+    code === 'PGRST202' ||
+    code === '42883' ||
+    msg.includes('could not find the function') ||
+    (msg.includes('function') && msg.includes('does not exist'))
+  );
+}
+
+export function isDuplicateKeyError(error: { code?: string | null; message?: string | null } | null | undefined): boolean {
+  if (!error) return false;
+  const code = (error.code ?? '').toUpperCase();
+  const msg = (error.message ?? '').toLowerCase();
+  return code === '23505' || msg.includes('duplicate key value');
+}
+
+export function isPermissionDeniedError(error: { code?: string | null; message?: string | null } | null | undefined): boolean {
+  if (!error) return false;
+  const code = (error.code ?? '').toUpperCase();
+  const msg = (error.message ?? '').toLowerCase();
+  return code === '42501' || msg.includes('permission denied');
+}
+
 export function getPrimaryRole(roles: readonly AppRole[]): AppRole {
   if (roles.includes('admin')) return 'admin';
   if (roles.includes('doctor')) return 'doctor';
@@ -283,3 +309,20 @@ export function formatOAuthCallbackError(
   }
   return 'Unable to complete Google sign-in. Please try again or sign in with email and password.';
 }
+
+export function formatMissingProfileError(reason: 'missing_rpc' | 'permission_denied' | 'suspended' | 'provision_failed' | 'still_missing', detail?: string | null): string {
+  const suffix = detail?.trim() ? ` (${detail.trim()})` : '';
+  switch (reason) {
+    case 'missing_rpc':
+      return 'Your Google account signed in, but automatic profile setup is not yet installed in the database. Apply migration 0013_fix_google_oauth_profile_provisioning.sql (and confirm 0001, 0009, and 0011 are applied), then click Retry.';
+    case 'permission_denied':
+      return `Your account does not have database permission to read or set up its profile. Confirm migration 0011_fix_phase2_auth_table_grants.sql and 0013_fix_google_oauth_profile_provisioning.sql are applied${suffix}.`;
+    case 'suspended':
+      return 'This account is currently suspended. Contact a SwasthyaSetu administrator for assistance.';
+    case 'provision_failed':
+      return `We could not finish creating your patient profile${suffix}. Please click Retry or sign in again.`;
+    default:
+      return 'No profile record was found for this authenticated account even after attempting setup. Confirm migrations 0001, 0009, 0011, and 0013 are applied in Supabase, then click Retry.';
+  }
+}
+

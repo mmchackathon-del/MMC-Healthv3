@@ -6,6 +6,10 @@ import {
 import {
   buildOAuthCallbackUrl,
   extractVerifiedRoles,
+  formatMissingProfileError,
+  isDuplicateKeyError,
+  isMissingRpcError,
+  isPermissionDeniedError,
   isSchemaMissingError,
   validateAvatarFile,
 } from '../utils/authValidation';
@@ -227,22 +231,212 @@ export async function updateAccountPassword(newPassword: string): Promise<Servic
   return { ok: true, data: null };
 }
 
-export async function loadAccountBundle(userId: string): Promise<ServiceResult<AccountBundle>> {
-  if (!isSupabaseConfigured || !supabase) {
-    return { ok: false, code: 'not_configured', error: NOT_CONFIGURED_MESSAGE };
+export type AccountProvisionPhase =
+  | 'idle'
+  | 'restoring_session'
+  | 'loading_account'
+  | 'creating_profile'
+  | 'loading_dashboard';
+
+interface DbErrorLike {
+  code?: string | null;
+  message?: string | null;
+}
+
+interface RawAccountRows {
+  profile: { data: unknown | null; error: DbErrorLike | null };
+  roles: { data: ReadonlyArray<{ role?: unknown }> | null; error: DbErrorLike | null };
+  doctorProfile: { data: unknown | null; error: DbErrorLike | null };
+  preferences: { data: unknown | null; error: DbErrorLike | null };
+  notifications: { data: unknown | null; error: DbErrorLike | null };
+  onboarding: { data: unknown | null; error: DbErrorLike | null };
+}
+
+export interface AccountBundleClient {
+  fetchRows: (userId: string) => Promise<RawAccountRows>;
+  ensureOwnProfile: () => Promise<{ error: DbErrorLike | null }>;
+}
+
+const PROVISION_IN_FLIGHT = new Map<string, Promise<{ error: DbErrorLike | null }>>();
+
+function isSuspendedProfileRow(raw: unknown): boolean {
+  if (!raw || typeof raw !== 'object') return false;
+  return (raw as { account_status?: unknown }).account_status === 'suspended';
+}
+
+function createSupabaseAccountBundleClient(): AccountBundleClient {
+  return {
+    async fetchRows(userId: string): Promise<RawAccountRows> {
+      const client = supabase!;
+      const [profile, roles, doctorProfile, preferences, notifications, onboarding] =
+        await Promise.all([
+          client.from('profiles').select('*').eq('id', userId).maybeSingle(),
+          client.from('user_roles').select('role').eq('user_id', userId),
+          client.from('doctor_profiles').select('*').eq('user_id', userId).maybeSingle(),
+          client.from('user_preferences').select('*').eq('user_id', userId).maybeSingle(),
+          client.from('user_notification_preferences').select('*').eq('user_id', userId).maybeSingle(),
+          client.from('onboarding_status').select('*').eq('user_id', userId).maybeSingle(),
+        ]);
+      return { profile, roles, doctorProfile, preferences, notifications, onboarding };
+    },
+    async ensureOwnProfile(): Promise<{ error: DbErrorLike | null }> {
+      // Zero-parameter SECURITY DEFINER RPC: server derives auth.uid() and trusted auth.users metadata,
+      // and strictly assigns only the default 'patient' role when no role exists.
+      const { error } = await supabase!.rpc('ensure_own_profile');
+      return { error: error ?? null };
+    },
+  };
+}
+
+function ensureOwnProfileOnce(
+  userId: string,
+  client: AccountBundleClient
+): Promise<{ error: DbErrorLike | null }> {
+  const existing = PROVISION_IN_FLIGHT.get(userId);
+  if (existing) return existing;
+
+  const flight = withTimeout(
+    client.ensureOwnProfile(),
+    AUTH_REQUEST_TIMEOUT_MS,
+    'Patient profile creation'
+  ).finally(() => {
+    if (PROVISION_IN_FLIGHT.get(userId) === flight) {
+      PROVISION_IN_FLIGHT.delete(userId);
+    }
+  });
+
+  PROVISION_IN_FLIGHT.set(userId, flight);
+  return flight;
+}
+
+function buildAccountBundleFromRows(
+  userId: string,
+  rows: RawAccountRows
+): ServiceResult<AccountBundle> {
+  if (isSchemaMissingError(rows.profile.error) || isSchemaMissingError(rows.roles.error)) {
+    return {
+      ok: false,
+      code: 'schema_pending',
+      error:
+        'Required Supabase authentication tables (profiles / user_roles) are missing. Run the migrations in supabase/migrations/ (starting with 0001_phase2_auth_profiles_rbac.sql).',
+    };
   }
 
-  let results;
+  if (rows.profile.error) {
+    if (isPermissionDeniedError(rows.profile.error)) {
+      return {
+        ok: false,
+        code: 'missing_profile',
+        error: formatMissingProfileError('permission_denied', rows.profile.error.message),
+      };
+    }
+    return {
+      ok: false,
+      code: 'network',
+      error: rows.profile.error.message || 'Unable to load your account profile.',
+    };
+  }
+
+  if (!rows.profile.data) {
+    return {
+      ok: false,
+      code: 'missing_profile',
+      error: formatMissingProfileError('still_missing'),
+    };
+  }
+
+  if (rows.roles.error) {
+    if (isPermissionDeniedError(rows.roles.error)) {
+      return {
+        ok: false,
+        code: 'missing_role',
+        error: formatMissingProfileError('permission_denied', rows.roles.error.message),
+      };
+    }
+    return {
+      ok: false,
+      code: 'network',
+      error: rows.roles.error.message || 'Unable to verify your assigned account role.',
+    };
+  }
+
+  const verifiedRoles = extractVerifiedRoles(rows.roles.data);
+  if (verifiedRoles.length === 0) {
+    if (isSuspendedProfileRow(rows.profile.data)) {
+      return {
+        ok: false,
+        code: 'missing_role',
+        error: formatMissingProfileError('suspended'),
+      };
+    }
+    return {
+      ok: false,
+      code: 'missing_role',
+      error:
+        'No valid application role (patient, doctor, or admin) is assigned to this account yet. Contact an administrator to assign your role before accessing a dashboard.',
+    };
+  }
+
+  const now = new Date().toISOString();
+
+  return {
+    ok: true,
+    data: {
+      profile: rows.profile.data as ProfileRecord,
+      roles: verifiedRoles,
+      doctorProfile: !rows.doctorProfile.error
+        ? ((rows.doctorProfile.data as DoctorProfileRecord | null) ?? null)
+        : null,
+      preferences:
+        !rows.preferences.error && rows.preferences.data
+          ? (rows.preferences.data as UserPreferencesRecord)
+          : {
+              user_id: userId,
+              theme: 'system',
+              accent_color: 'blue',
+              easy_mode: false,
+              preferred_language: 'en',
+              read_aloud_enabled: false,
+              updated_at: now,
+            },
+      notifications:
+        !rows.notifications.error && rows.notifications.data
+          ? (rows.notifications.data as UserNotificationPreferencesRecord)
+          : {
+              user_id: userId,
+              email_updates: true,
+              appointment_reminders: true,
+              medication_reminders: true,
+              maternal_updates: false,
+              platform_announcements: true,
+              updated_at: now,
+            },
+      onboarding:
+        !rows.onboarding.error && rows.onboarding.data
+          ? (rows.onboarding.data as OnboardingStatusRecord)
+          : {
+              user_id: userId,
+              completed: false,
+              skipped: false,
+              current_step: 1,
+              completed_at: null,
+              updated_at: now,
+            },
+    },
+  };
+}
+
+export async function loadAccountBundleWithClient(
+  userId: string,
+  client: AccountBundleClient,
+  options: { onPhase?: (phase: AccountProvisionPhase) => void } = {}
+): Promise<ServiceResult<AccountBundle>> {
+  options.onPhase?.('loading_account');
+
+  let rows: RawAccountRows;
   try {
-    results = await withTimeout(
-      Promise.all([
-        supabase.from('profiles').select('*').eq('id', userId).maybeSingle(),
-        supabase.from('user_roles').select('role').eq('user_id', userId),
-        supabase.from('doctor_profiles').select('*').eq('user_id', userId).maybeSingle(),
-        supabase.from('user_preferences').select('*').eq('user_id', userId).maybeSingle(),
-        supabase.from('user_notification_preferences').select('*').eq('user_id', userId).maybeSingle(),
-        supabase.from('onboarding_status').select('*').eq('user_id', userId).maybeSingle(),
-      ]),
+    rows = await withTimeout(
+      client.fetchRows(userId),
       AUTH_REQUEST_TIMEOUT_MS,
       'Account profile and role lookup'
     );
@@ -257,97 +451,96 @@ export async function loadAccountBundle(userId: string): Promise<ServiceResult<A
     };
   }
 
-  const [profileRes, rolesRes, doctorRes, prefsRes, notifRes, onboardRes] = results;
+  // Stop immediately on missing tables or hard read errors
+  if (
+    isSchemaMissingError(rows.profile.error) ||
+    isSchemaMissingError(rows.roles.error) ||
+    rows.profile.error ||
+    rows.roles.error
+  ) {
+    return buildAccountBundleFromRows(userId, rows);
+  }
 
-  if (isSchemaMissingError(profileRes.error) || isSchemaMissingError(rolesRes.error)) {
+  const initialRoles = extractVerifiedRoles(rows.roles.data);
+  const needsProfile = !rows.profile.data;
+  const needsRole = Boolean(rows.profile.data) && initialRoles.length === 0 && !isSuspendedProfileRow(rows.profile.data);
+
+  // Fast path: existing accounts with both profile and role return immediately with zero writes
+  if (!needsProfile && !needsRole) {
+    options.onPhase?.('loading_dashboard');
+    return buildAccountBundleFromRows(userId, rows);
+  }
+
+  // First-time Google OAuth or missing trigger row: provision safely via server-trusted RPC
+  options.onPhase?.('creating_profile');
+  try {
+    const provisionRes = await ensureOwnProfileOnce(userId, client);
+    if (provisionRes.error && !isDuplicateKeyError(provisionRes.error)) {
+      if (isMissingRpcError(provisionRes.error)) {
+        return {
+          ok: false,
+          code: needsProfile ? 'missing_profile' : 'missing_role',
+          error: formatMissingProfileError('missing_rpc'),
+        };
+      }
+      if (isPermissionDeniedError(provisionRes.error)) {
+        return {
+          ok: false,
+          code: needsProfile ? 'missing_profile' : 'missing_role',
+          error: formatMissingProfileError('permission_denied', provisionRes.error.message),
+        };
+      }
+      return {
+        ok: false,
+        code: needsProfile ? 'missing_profile' : 'missing_role',
+        error: formatMissingProfileError('provision_failed', provisionRes.error.message),
+      };
+    }
+  } catch (err) {
+    if (err instanceof RequestTimeoutError) {
+      return { ok: false, code: 'timeout', error: err.message };
+    }
     return {
       ok: false,
-      code: 'schema_pending',
-      error:
-        'Required Supabase authentication tables (profiles / user_roles) are missing. Run the migrations in supabase/migrations/ (starting with 0001_phase2_auth_profiles_rbac.sql).',
+      code: needsProfile ? 'missing_profile' : 'missing_role',
+      error: formatMissingProfileError(
+        'provision_failed',
+        err instanceof Error ? err.message : undefined
+      ),
     };
   }
 
-  if (profileRes.error) {
+  // Re-read once after provisioning (or benign duplicate-key race)
+  options.onPhase?.('loading_dashboard');
+  let refreshedRows: RawAccountRows;
+  try {
+    refreshedRows = await withTimeout(
+      client.fetchRows(userId),
+      AUTH_REQUEST_TIMEOUT_MS,
+      'Account profile verification'
+    );
+  } catch (err) {
+    if (err instanceof RequestTimeoutError) {
+      return { ok: false, code: 'timeout', error: err.message };
+    }
     return {
       ok: false,
       code: 'network',
-      error: profileRes.error.message || 'Unable to load your account profile.',
+      error: err instanceof Error ? err.message : 'Unable to verify your newly created profile.',
     };
   }
 
-  if (!profileRes.data) {
-    return {
-      ok: false,
-      code: 'missing_profile',
-      error:
-        'No profile record was found for this authenticated account. Confirm migration 0001 and 0009 are applied or ask an administrator to review your account.',
-    };
+  return buildAccountBundleFromRows(userId, refreshedRows);
+}
+
+export async function loadAccountBundle(
+  userId: string,
+  options: { onPhase?: (phase: AccountProvisionPhase) => void } = {}
+): Promise<ServiceResult<AccountBundle>> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { ok: false, code: 'not_configured', error: NOT_CONFIGURED_MESSAGE };
   }
-
-  if (rolesRes.error) {
-    return {
-      ok: false,
-      code: 'network',
-      error: rolesRes.error.message || 'Unable to verify your assigned account role.',
-    };
-  }
-
-  const verifiedRoles = extractVerifiedRoles(rolesRes.data);
-  if (verifiedRoles.length === 0) {
-    return {
-      ok: false,
-      code: 'missing_role',
-      error:
-        'No valid application role (patient, doctor, or admin) is assigned to this account yet. Contact an administrator to assign your role before accessing a dashboard.',
-    };
-  }
-
-  const now = new Date().toISOString();
-
-  return {
-    ok: true,
-    data: {
-      profile: profileRes.data as ProfileRecord,
-      roles: verifiedRoles,
-      doctorProfile: !doctorRes.error ? ((doctorRes.data as DoctorProfileRecord | null) ?? null) : null,
-      preferences:
-        !prefsRes.error && prefsRes.data
-          ? (prefsRes.data as UserPreferencesRecord)
-          : {
-              user_id: userId,
-              theme: 'system',
-              accent_color: 'blue',
-              easy_mode: false,
-              preferred_language: 'en',
-              read_aloud_enabled: false,
-              updated_at: now,
-            },
-      notifications:
-        !notifRes.error && notifRes.data
-          ? (notifRes.data as UserNotificationPreferencesRecord)
-          : {
-              user_id: userId,
-              email_updates: true,
-              appointment_reminders: true,
-              medication_reminders: true,
-              maternal_updates: false,
-              platform_announcements: true,
-              updated_at: now,
-            },
-      onboarding:
-        !onboardRes.error && onboardRes.data
-          ? (onboardRes.data as OnboardingStatusRecord)
-          : {
-              user_id: userId,
-              completed: false,
-              skipped: false,
-              current_step: 1,
-              completed_at: null,
-              updated_at: now,
-            },
-    },
-  };
+  return loadAccountBundleWithClient(userId, createSupabaseAccountBundleClient(), options);
 }
 
 export async function updateOwnProfile(

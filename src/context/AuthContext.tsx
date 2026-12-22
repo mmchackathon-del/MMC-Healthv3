@@ -7,6 +7,7 @@ import {
   RequestTimeoutError,
   signOutFromSupabase,
   withTimeout,
+  type AccountProvisionPhase,
   type ServiceErrorCode,
   type ServiceResult,
 } from '../lib/authService';
@@ -31,6 +32,7 @@ interface AuthContextValue {
   user: User | null;
   account: AccountBundle | null;
   accountStatus: AccountLoadStatus;
+  accountPhase: AccountProvisionPhase;
   accountError: string | null;
   accountErrorCode: ServiceErrorCode | null;
   roles: AppRole[];
@@ -60,6 +62,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [session, setSession] = useState<Session | null>(null);
   const [account, setAccount] = useState<AccountBundle | null>(null);
   const [accountStatus, setAccountStatus] = useState<AccountLoadStatus>('idle');
+  const [accountPhase, setAccountPhase] = useState<AccountProvisionPhase>(
+    isSupabaseConfigured ? 'restoring_session' : 'idle'
+  );
   const [accountError, setAccountError] = useState<string | null>(null);
   const [accountErrorCode, setAccountErrorCode] = useState<ServiceErrorCode | null>(null);
   const [sessionExpired, setSessionExpired] = useState(false);
@@ -79,10 +84,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const requestId = ++bundleRequestRef.current;
       activeUserIdRef.current = userId;
       setAccountStatus('loading');
+      setAccountPhase('loading_account');
       setAccountError(null);
       setAccountErrorCode(null);
 
-      const promise = loadAccountBundle(userId).then((res) => {
+      const promise = loadAccountBundle(userId, {
+        onPhase: (phase) => {
+          if (requestId === bundleRequestRef.current) {
+            setAccountPhase(phase);
+          }
+        },
+      }).then((res) => {
         if (inFlightRef.current?.userId === userId) {
           inFlightRef.current = null;
         }
@@ -93,12 +105,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           resolvedUserIdRef.current = userId;
           setAccount(res.data);
           setAccountStatus('ready');
+          setAccountPhase('idle');
           setAccountError(null);
           setAccountErrorCode(null);
         } else {
           resolvedUserIdRef.current = null;
           setAccount(null);
           setAccountStatus(mapErrorCodeToStatus(res.code));
+          setAccountPhase('idle');
           setAccountError(res.error ?? 'Unable to load your account profile and role.');
           setAccountErrorCode(res.code ?? 'unknown');
         }
@@ -193,6 +207,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           setAccount(null);
           setAccountError(null);
           setAccountErrorCode(null);
+          setAccountPhase('loading_account');
           setAccountStatus('loading');
         }
       } else {
@@ -202,6 +217,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         resolvedUserIdRef.current = null;
         setAccount(null);
         setAccountStatus('idle');
+        setAccountPhase('idle');
         setAccountError(null);
         setAccountErrorCode(null);
       }
@@ -277,6 +293,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setSession(null);
       setAccount(null);
       setAccountStatus('idle');
+      setAccountPhase('idle');
       setAccountError(null);
       setAccountErrorCode(null);
       setSessionInitialized(true);
@@ -303,6 +320,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       user: session?.user ?? null,
       account,
       accountStatus,
+      accountPhase,
       accountError,
       accountErrorCode,
       roles,
@@ -321,6 +339,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       session,
       account,
       accountStatus,
+      accountPhase,
       accountError,
       accountErrorCode,
       roles,

@@ -46,6 +46,7 @@ export function AuthCallbackPage() {
     roles,
     rolesResolved,
     accountStatus,
+    accountPhase,
     accountError,
     retryAccountLoad,
     signOut,
@@ -115,8 +116,8 @@ export function AuthCallbackPage() {
       return;
     }
 
-    // Allow Supabase's detectSessionInUrl PKCE exchange a bounded window to settle
-    const waitMs = initialParamsRef.current.hasCodeOrToken ? 6000 : 1500;
+    // Allow Supabase's detectSessionInUrl PKCE exchange and refresh restore a bounded window to settle
+    const waitMs = initialParamsRef.current.hasCodeOrToken ? 6000 : 2500;
     const timer = window.setTimeout(() => {
       if (!handledRedirectRef.current) {
         setErrorMessage(formatOAuthCallbackError(null, null));
@@ -167,7 +168,9 @@ export function AuthCallbackPage() {
                 <AlertCircle className="h-5 w-5" aria-hidden="true" />
               </div>
               <h1 className="font-display text-2xl font-bold tracking-tight text-ink">
-                {p2.auth.oauthErrorTitle}
+                {accountStatus === 'missing_profile' || accountStatus === 'missing_role'
+                  ? p2.auth.oauthProfileFailedTitle
+                  : p2.auth.oauthErrorTitle}
               </h1>
               <p className="text-sm leading-relaxed text-ink-secondary">{errorMessage}</p>
               <div className="flex flex-wrap gap-3 pt-2">
@@ -212,7 +215,13 @@ export function AuthCallbackPage() {
                 {p2.auth.oauthCompletingTitle}
               </h1>
               <p className="mt-2 max-w-sm text-sm leading-relaxed text-ink-muted">
-                {p2.auth.oauthCompletingBody}
+                {accountPhase === 'creating_profile'
+                  ? p2.auth.oauthCreatingProfile
+                  : accountPhase === 'loading_dashboard'
+                    ? p2.auth.oauthLoadingDashboard
+                    : accountPhase === 'restoring_session'
+                      ? p2.auth.oauthRestoringSession
+                      : p2.auth.oauthCompletingBody}
               </p>
             </div>
           )}

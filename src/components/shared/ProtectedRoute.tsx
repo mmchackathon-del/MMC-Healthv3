@@ -51,6 +51,7 @@ export function ProtectedRoute({
     roles,
     rolesResolved,
     accountStatus,
+    accountPhase,
     accountError,
     sessionExpired,
     retryAccountLoad,
@@ -89,8 +90,17 @@ export function ProtectedRoute({
     }
   }, [primaryRedirect, isUnauthorizedRole, fallbackRoute, navigate]);
 
+  const loadingLabel =
+    accountPhase === 'creating_profile'
+      ? p2.auth.oauthCreatingProfile
+      : accountPhase === 'loading_dashboard'
+        ? p2.auth.oauthLoadingDashboard
+        : accountPhase === 'restoring_session'
+          ? p2.auth.oauthRestoringSession
+          : t.common.loading;
+
   if (loading) {
-    return <DashboardSkeleton label={t.common.loading} />;
+    return <DashboardSkeleton label={loadingLabel} />;
   }
 
   if (hasAccountFailure) {
